@@ -277,6 +277,13 @@ public static class BooleanSeam
             var starts = TrackSampler.SegmentStarts(track);
             var open = new HashSet<Vector3[]>(ReferenceEqualityComparer.Instance);
 
+            // Each section's way along the road (its deck's middle, from neighbour to neighbour): with the order of the
+            // deck's points (left to right) it says which side the road is driven on (see DrivingSide). Taken before any
+            // section is changed: from neighbours of which one was lowered already (Deepen) it tilted, the deck went down
+            // at a slant that changed from section to section, and its sections no longer thinned out: a build took
+            // minutes. (The deck's middle stays where it is until then.)
+            const int deckMiddle = 1 + (StitchedTerrain.RoomDeckPoints - 1) / 2;
+            var alongs = Enumerable.Range(0, all.Count).Select(si => all[Math.Min(all.Count - 1, si + 1)][deckMiddle] - all[Math.Max(0, si - 1)][deckMiddle]).ToList();
             for (var si = 0; si < all.Count; si++)
             {
                 var section = all[si];
@@ -287,7 +294,7 @@ public static class BooleanSeam
                 var openSegment = !SegmentAt(track, starts, distances[si]).Underside;
                 if (openSegment)
                 {
-                    Flush(section, all[Math.Max(0, si - 1)], all[Math.Min(all.Count - 1, si + 1)]);
+                    Flush(section, alongs[si]);
                     foreach (var rail in new[] { 0, StitchedTerrain.RoomRailRight })
                     {
                         var edge = rail == 0 ? 1 : StitchedTerrain.RoomDeckPoints;
@@ -295,7 +302,7 @@ public static class BooleanSeam
                         var gap = Vector3.Distance(section[1], section[StitchedTerrain.RoomDeckPoints]);
                         section[rail] = section[edge] + (outward.LengthSquared() > 1e-8f ? Vector3.Normalize(outward) * MathF.Min(OpenBeyond, 0.3f * gap) : Vector3.Zero);
                     }
-                    all[si] = ContinueCurl(section, CutProfileAt(track, starts, distances[si]));
+                    all[si] = ContinueCurl(section, CutProfileAt(track, starts, distances[si]), alongs[si]);
                     open.Add(all[si]);
                     continue;
                 }
@@ -321,16 +328,11 @@ public static class BooleanSeam
                     var (share, top) = tops[rail == 0 ? 0 : 1];
                     section[rail] = share > 0 && top is { } t ? Vector3.Lerp(plain, t.Inner, share) : plain;
                 }
-                all[si] = ContinueCurl(section, CutProfileAt(track, starts, distances[si]));
+                all[si] = ContinueCurl(section, CutProfileAt(track, starts, distances[si]), alongs[si]);
             }
             // (The middle of a deck without underside lowered to OpenUnder: the land between the sections (ruled, the road
             // curved) poked up through the road from a floor right under it. Only the edges stay at OpenFlush, a bevel to
             // the middle.)
-            // (Each section's way along the road taken before any is lowered: from neighbours of which one was lowered
-            // already it tilted, the deck went down at a slant that changed from section to section, and its sections no
-            // longer thinned out: a build took minutes.)
-            const int deckMiddle = 1 + (StitchedTerrain.RoomDeckPoints - 1) / 2;
-            var alongs = Enumerable.Range(0, all.Count).Select(si => all[Math.Min(all.Count - 1, si + 1)][deckMiddle] - all[Math.Max(0, si - 1)][deckMiddle]).ToList();
             for (var si = 0; si < all.Count; si++)
                 if (open.Contains(all[si])) Deepen(all[si], alongs[si]);
             p = all[0].Length;
@@ -514,19 +516,13 @@ public static class BooleanSeam
                 var along = next[mid] - prev[mid];
                 if (along.LengthSquared() < 1e-6f) continue;
                 along = Vector3.Normalize(along);
+                // n: towards the driving side (DrivingSide); the bed goes the other way.
                 var n = new Vector3[last + 1];
-                var sum = 0f;
-                // (The driving side: towards the vault's middle, as the rooms chose it.)
-                var vaultMid = sec[StitchedTerrain.RoomRailRight + (sec.Length - StitchedTerrain.RoomRailRight) / 2];
                 for (var j = first; j <= last; j++)
                 {
-                    var t = sec[Math.Min(last, j + 1)] - sec[Math.Max(first, j - 1)];
-                    var c = Vector3.Cross(along, t);
+                    var c = DrivingSide(sec[Math.Min(last, j + 1)] - sec[Math.Max(first, j - 1)], along);
                     n[j] = c.LengthSquared() > 1e-10f ? Vector3.Normalize(c) : Vector3.Zero;
-                    sum += Vector3.Dot(n[j], vaultMid - sec[j]);
                 }
-                // n: towards the driving side; the bed goes the other way.
-                if (sum < 0) for (var j = first; j <= last; j++) n[j] = -n[j];
                 // How far the deck turns away from its driving side (degrees; a road driven on the outside of its bend),
                 // and its length.
                 var turn = 0f;
@@ -937,7 +933,7 @@ public static class BooleanSeam
 
     /// <summary>
     /// Lowers a section's deck (all but its two edge points) by OpenUnder - FreeUnder, away from the road: within the
-    /// section's plane, square to the deck, on the side away from its vault.
+    /// section's plane, square to the deck, away from its driving side (DrivingSide).
     /// </summary>
     private static void Deepen(Vector3[] section, Vector3 along)
     {
@@ -945,53 +941,39 @@ public static class BooleanSeam
         if (extra <= 0) return;
         const int n = StitchedTerrain.RoomDeckPoints;
         if (along.LengthSquared() < 1e-6f) return;
-        along = Vector3.Normalize(along);
-        var vault = section[StitchedTerrain.RoomRailRight + (section.Length - StitchedTerrain.RoomRailRight) / 2];
-        // The deck's side facing away from the vault: by all of its points' normals together (from its middle alone the
-        // side flipped from section to section on a curled or steeply banked road, the deck went up and down by
-        // twice the depth and its sections no longer thinned out: a build took minutes).
-        var sign = DeckSide(section, along, vault) > 0 ? -1f : 1f;
         var moved = new Vector3[n + 2];
         for (var j = 2; j < n; j++)
         {
-            var down = Vector3.Cross(section[j + 1] - section[j - 1], along) * sign;
+            var down = -DrivingSide(section[j + 1] - section[j - 1], along);
             if (down.LengthSquared() < 1e-8f) continue;
             moved[j] = section[j] + Vector3.Normalize(down) * extra;
         }
         for (var j = 2; j < n; j++) if (moved[j] != default) section[j] = moved[j];
     }
 
-    /// <summary>How much the deck's normals (Cross(its direction, along)) face its vault, summed over its points (positive: they do).</summary>
-    private static float DeckSide(Vector3[] section, Vector3 along, Vector3 vault)
-    {
-        const int n = StitchedTerrain.RoomDeckPoints;
-        var sum = 0f;
-        for (var j = 1; j <= n; j++)
-        {
-            var c = Vector3.Cross(section[Math.Min(n, j + 1)] - section[Math.Max(1, j - 1)], along);
-            if (c.LengthSquared() > 1e-10f) sum += Vector3.Dot(Vector3.Normalize(c), vault - section[j]);
-        }
-        return sum;
-    }
+    /// <summary>
+    /// The driving side of a road's section where its deck runs `across` (from its left edge towards its right, the order
+    /// of the rooms' deck points) and the road runs `along`: Right x Tangent, the road's own up (TrackSampler), not
+    /// normalized. Always the side the road is driven on, whatever its shape: the rooms' vault (which earlier said it:
+    /// the side the deck faced its vault's middle) lies under the deck's middle on a road driven on the outside of its
+    /// bend where the middle bulges past the half circle over its edges (a tube curled past half a turn, a sausage), and
+    /// the free space was then the tube's inside: the land lay on the driving surface.
+    /// </summary>
+    private static Vector3 DrivingSide(Vector3 across, Vector3 along) => Vector3.Cross(across, along);
 
     /// <summary>
     /// Raises a section's two deck edge points from FreeUnder to OpenFlush under the driving surface: within the section's
-    /// plane, square to the deck, towards its vault.
+    /// plane, square to the deck, towards its driving side (DrivingSide).
     /// </summary>
-    private static void Flush(Vector3[] section, Vector3[] before, Vector3[] after)
+    private static void Flush(Vector3[] section, Vector3 along)
     {
         var lift = FreeUnder - OpenFlush;
         if (MathF.Abs(lift) < 1e-4f) return;
-        const int n = StitchedTerrain.RoomDeckPoints, mid = 1 + (n - 1) / 2;
-        var along = after[mid] - before[mid];
+        const int n = StitchedTerrain.RoomDeckPoints;
         if (along.LengthSquared() < 1e-6f) return;
-        along = Vector3.Normalize(along);
-        var vault = section[StitchedTerrain.RoomRailRight + (section.Length - StitchedTerrain.RoomRailRight) / 2];
-        // The deck's side facing its vault (by all of its points' normals together, see Deepen).
-        var sign = DeckSide(section, along, vault) > 0 ? 1f : -1f;
         foreach (var j in new[] { 1, n })
         {
-            var up = Vector3.Cross(section[Math.Min(n, j + 1)] - section[Math.Max(1, j - 1)], along) * sign;
+            var up = DrivingSide(section[Math.Min(n, j + 1)] - section[Math.Max(1, j - 1)], along);
             if (up.LengthSquared() > 1e-8f) section[j] += Vector3.Normalize(up) * lift;
         }
     }
@@ -1114,7 +1096,8 @@ public static class BooleanSeam
     /// <summary>
     /// The free space's vault: from the right rail round the open side to the left, as the owner's topology model (each
     /// rule continuous in the road's banking and curl, so the vault never jumps along a road):
-    ///   the frame: x along the deck's middle (towards the left), y towards the open side (as the rooms chose it);
+    ///   the frame: x along the deck's middle (towards the left), y towards the open side (the driving side, DrivingSide;
+    ///     the road runs `along`);
     ///   'up' and 'outward' for the coves: world up and level away from the road on a road facing up, blending into the
     ///     road's own frame (its open side; along x out of each rail) as it turns on its side or over (upright);
     ///   each edge's cove (Slope cut profile; Wall: none, blended by wall): CoveOut out, CoveUp up, leaving the rail along
@@ -1130,7 +1113,7 @@ public static class BooleanSeam
     ///     round a tube driven on its outside).
     /// Returns the section with its new vault (VaultPoints points after the right rail).
     /// </summary>
-    private static Vector3[] ContinueCurl(Vector3[] section, float wall)
+    private static Vector3[] ContinueCurl(Vector3[] section, float wall, Vector3 along)
     {
         const int deckFirst = 1, deckLast = StitchedTerrain.RoomDeckPoints, rightRail = StitchedTerrain.RoomRailRight;
         const int middle = (deckFirst + deckLast) / 2;
@@ -1154,10 +1137,16 @@ public static class BooleanSeam
         var e1 = section[middle - 1] - section[middle + 1];
         if (e1.LengthSquared() < 1e-8f) return AsItWas();
         e1 = Vector3.Normalize(e1);
+        // Square to it in the section's plane (through the rooms' vault, the plane's other way), on the driving side
+        // (DrivingSide; the deck runs from its left to its right, against e1). (By the vault alone it was the wrong side
+        // where the vault lies under the deck's middle: see DrivingSide.)
+        var drive = DrivingSide(-e1, along);
         var toTop = section[rightRail + arch / 2] - section[middle];
         var e2 = toTop - e1 * Vector3.Dot(toTop, e1);
+        if (e2.LengthSquared() < 1e-6f) e2 = drive - e1 * Vector3.Dot(drive, e1);
         if (e2.LengthSquared() < 1e-6f) return AsItWas();
         e2 = Vector3.Normalize(e2);
+        if (Vector3.Dot(e2, drive) < 0) e2 = -e2;
         Vector2 To2(Vector3 v) => new(Vector3.Dot(v - railR3, e1), Vector3.Dot(v - railR3, e2));
         Vector2 Plane(Vector3 v) => new(Vector3.Dot(v, e1), Vector3.Dot(v, e2));
         Vector3 To3(Vector2 v) => railR3 + e1 * v.X + e2 * v.Y;
