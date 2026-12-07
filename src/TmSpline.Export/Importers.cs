@@ -34,17 +34,44 @@ public static class ImporterFiles
                 throw new FileNotFoundException($"NadeoImporter file missing in {importerDir}", f);
     }
 
-    /// <summary>Copies the importer into <paramref name="target"/> with a Nadeo.ini that points at <paramref name="userDirForIni"/>.</summary>
+    /// <summary>
+    /// Copies the importer into <paramref name="target"/> with a Nadeo.ini that points at <paramref name="userDirForIni"/>.
+    /// Files already there with the right content are left alone: after the importer crashes, Windows Error Reporting
+    /// keeps its exe (and dll) open for some seconds, so overwriting them for the next run in the same folder (an
+    /// export's retries) failed with "being used by another process"; running them meanwhile works.
+    /// </summary>
     public static void Prepare(string importerDir, string target, string userDirForIni)
     {
         Directory.CreateDirectory(target);
-        foreach (var f in Required)
-            File.Copy(Path.Combine(importerDir, f), Path.Combine(target, f), overwrite: true);
-        var library = Path.Combine(target, "NadeoImporterMaterialLib.txt");
-        File.WriteAllText(library, WithEffectColours(File.ReadAllText(library)));
-        File.WriteAllText(Path.Combine(target, "Nadeo.ini"),
-            $"[Trackmania]\r\nWindowTitle=Trackmania\r\nDistro=AZURO\r\nUserDir={userDirForIni}\r\nCommonDir={userDirForIni}\\..\\common\r\n",
-            Encoding.ASCII);
+        foreach (var f in Required.Where(f => f != "NadeoImporterMaterialLib.txt"))
+            CopyIfChanged(Path.Combine(importerDir, f), Path.Combine(target, f));
+        WriteIfChanged(Path.Combine(target, "NadeoImporterMaterialLib.txt"),
+            new UTF8Encoding(false).GetBytes(WithEffectColours(File.ReadAllText(Path.Combine(importerDir, "NadeoImporterMaterialLib.txt")))));
+        WriteIfChanged(Path.Combine(target, "Nadeo.ini"), Encoding.ASCII.GetBytes(
+            $"[Trackmania]\r\nWindowTitle=Trackmania\r\nDistro=AZURO\r\nUserDir={userDirForIni}\r\nCommonDir={userDirForIni}\\..\\common\r\n"));
+    }
+
+    private static void CopyIfChanged(string source, string target)
+    {
+        if (File.Exists(target) && new FileInfo(source).Length == new FileInfo(target).Length && ReadShared(source).AsSpan().SequenceEqual(ReadShared(target)))
+            return;
+        File.Copy(source, target, overwrite: true);
+    }
+
+    private static void WriteIfChanged(string path, byte[] content)
+    {
+        if (File.Exists(path) && new FileInfo(path).Length == content.Length && ReadShared(path).AsSpan().SequenceEqual(content))
+            return;
+        File.WriteAllBytes(path, content);
+    }
+
+    /// <summary>A file's bytes, also while another process has it open (for writing, too).</summary>
+    private static byte[] ReadShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var bytes = new byte[stream.Length];
+        stream.ReadExactly(bytes);
+        return bytes;
     }
 
     /// <summary>
