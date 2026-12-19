@@ -6,9 +6,12 @@
 // - Block library (Library.as): copies the game's block definitions, meshes and textures to OpenplanetNext/Extract,
 //   where the app converts them into its block preview. On request only (TMSpline menu), and nothing leaves the PC.
 // - Camera unlock (Camera.as): lets the map editor's camera leave the grid, for tracks built outside it.
+// - Drive line (Drive.as): while driving, sends the car's path (position, orientation, speed) to the app, whose editor
+//   shows it live.
 //
 // What the plugin touches:
 // - Network: only the address in the setting below (the app's local server, http://localhost:5080 by default).
+// - Game state read: the viewed car's position, orientation and speed while driving (drive line; setting "Send drive line").
 // - Files read: maps in Maps/TMSpline (opened in the editor); game files by path (block library only).
 // - Files written: the map open in the editor (saved before a live update); OpenplanetNext/Extract (block library).
 // - Game memory: the editor camera's position limits are widened (Camera.as; setting "Unlock camera", on by default).
@@ -19,6 +22,7 @@ string S_Server = "http://localhost:5080";
 void Main()
 {
     startnew(CameraLoop);
+    startnew(DriveLoop);
     LiveLoop();
 }
 
@@ -34,6 +38,8 @@ void RenderMenu()
         RenderLiveMenu();
         UI::Separator();
         RenderLibraryMenu();
+        UI::Separator();
+        RenderDriveMenu();
         UI::EndMenu();
     }
 }

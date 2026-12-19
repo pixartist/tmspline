@@ -181,6 +181,12 @@ on openplanet.dev and pass its review.
   the previous export placed is replaced, what was added in the game's editor stays) and the editor reopens with the
   camera where it was.
 - **Block library**: see above.
+- **Drive line** (setting "Send drive line", on by default): while driving (a map, or testing one in the game's editor)
+  the plugin sends the car's position, heading, up direction and speed (20 samples a second) to the app
+  (`POST /api/game/drive`). The editor's **Drive line** button (on by default) shows the latest run live: a line coloured by speed
+  (blue slow, red 600+ km/h), white arrows for the heading and blue ticks for the car's up direction every 10 m. A new
+  run starts with each start, restart or reset; it is kept in memory until the next one. Needs Openplanet's
+  VehicleState plugin (shipped with Openplanet).
 - **Camera unlock** (setting "Unlock camera", on by default): widens the map editor camera's position limits, so it can
   reach tracks outside the grid and high above it (approach and offsets from Editor++ by XertroV, Unlicense).
 

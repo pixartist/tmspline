@@ -5,6 +5,7 @@ import { bannerHost } from "./banners";
 import { DIRECTIONS, type BlockCatalogEntry } from "./vanilla";
 import { FORESTS, forestsOf, SCENERY_THEMES } from "./scenery";
 import { EDGE_DROP, OWN_TERRAIN_DEFAULTS } from "./ownTerrain";
+import { DriveLine } from "./drive";
 
 /** Scenery panel settings (kept while the page is open). */
 /** The terrain brush (Off: the mouse edits as usual). */
@@ -219,6 +220,16 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
   const pinButton = button("Pin", "Pin exact spots on the road or the land, with a note, to point at them in a bug report (K)", togglePins);
   // (The pin tool is for development: not in released builds.)
   if (!import.meta.env.DEV) pinButton.remove();
+  // The drive line (the run driven in the game, live, from the TMSpline plugin): only where the app's server talks to the game.
+  const driveLine = new DriveLine(editor);
+  const driveButton = button("Drive line", "Show the line driven in the game, live: the latest run, coloured by speed, with the car's heading and up direction (needs the TMSpline Openplanet plugin)", () => driveLine.setEnabled(!driveLine.enabled));
+  driveLine.onChange = () => driveButton.classList.toggle("active", driveLine.enabled);
+  driveLine.onChange();
+  driveButton.hidden = true;
+  void fetch("/api/health").then((r) => r.json()).then((h) => {
+    driveButton.hidden = !h.exportToGame;
+    if (!h.exportToGame && driveLine.enabled) driveLine.setEnabled(false, false);
+  }, () => {});
   const wireButton = button("Mesh", "Show the triangles of the roads and the land (mesh debug view)", () => {
     editor.setWire(!editor.wireEnabled);
     wireButton.classList.toggle("active", editor.wireEnabled);

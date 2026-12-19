@@ -15,6 +15,7 @@ public static class ServerApp
         builder.Services.Configure<ExportSettings>(builder.Configuration.GetSection("Export"));
         builder.Services.AddSingleton<ExportService>();
         builder.Services.AddSingleton<GameMaps>();
+        builder.Services.AddSingleton<DriveLog>();
         builder.Services.AddSingleton<VanillaBuilder>();
         builder.Services.AddSingleton<ImporterSetup>();
         builder.Services.AddSingleton<CloudLink>();
@@ -144,6 +145,23 @@ public static class ServerApp
                 }
             })
             .DisableAntiforgery();
+
+            // The drive line: the plugin reports the car's path while driving (a few times a second), the editor shows it.
+            // Only the plugin sends X-TMSpline (other websites cannot send it to localhost). The response closes the
+            // connection, as for /api/game/latest.
+            var driveLog = app.Services.GetRequiredService<DriveLog>();
+            app.MapPost("/api/game/drive", (DriveLog.Batch batch, HttpContext context) =>
+            {
+                context.Response.Headers.Connection = "close";
+                if (context.Request.Headers["X-TMSpline"] != "1")
+                    return Results.Problem("Missing X-TMSpline header.", statusCode: StatusCodes.Status400BadRequest);
+                return driveLog.Add(batch) ? Results.NoContent() : Results.BadRequest();
+            })
+            .DisableAntiforgery();
+
+            // Polled by the editor while its drive line is on: the latest run's samples from sample `from` on.
+            app.MapGet("/api/game/drive", (int? run, int? from) =>
+                driveLog.Read(run ?? 0, from ?? 0) is { } snapshot ? Results.Ok(snapshot) : Results.NoContent());
         }
 
         // Local setups only (Vanilla:Builder): the TMSpline Openplanet plugin extracts the game's block files and has them

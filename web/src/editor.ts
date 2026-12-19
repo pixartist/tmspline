@@ -429,6 +429,8 @@ export class Editor {
   readonly camera: THREE.PerspectiveCamera;
   readonly orbit: OrbitControls;
   private readonly scene = new THREE.Scene();
+  /** What other modules draw in the 3D view (the drive line); never picked. */
+  readonly overlay = new THREE.Group();
   private readonly axisGizmo: TransformControls;
   /** What the axis gizmo moves when blocks are selected: sits on the first selected block's bottom centre. */
   private readonly blockAnchor = new THREE.Object3D();
@@ -518,6 +520,7 @@ export class Editor {
     this.scene.add(this.dropLines);
     this.scene.add(this.checkpointLinks);
     this.scene.add(this.heightMap);
+    this.scene.add(this.overlay);
     void VanillaLibrary.load().then((lib) => {
       this.library = lib;
       this.blocks.setLibrary(lib);
