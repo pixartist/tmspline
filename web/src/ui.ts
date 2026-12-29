@@ -56,7 +56,7 @@ function restoreScenery(saved: Record<string, unknown>): void {
 }
 import {
   appendPoint, CUT_PROFILES, type CutProfile, FILL_PROFILES, type FillProfile, MAP_ENVIRONMENTS, TERRAIN_QUALITIES, type MapEnvironment, type TerrainQuality, BORDER_MATERIALS, UNDERSIDE_MATERIALS, type UndersideMaterial, clampShape, DEFAULT_GATE_HEIGHT, BUMP_PATTERNS, ROAD_SIGNS, ROAD_SIGN_LABELS, SIGN_SIDES, cloneMap, DIRECTIONAL_EFFECTS, EFFECT_LABELS, smoothPoints, wrapBank, deletePoint, EFFECT_SURFACES, EFFECTS, newMap, parseMap, SHAPE_PRESETS, SURFACES, syncSegments,
-  GATE_HEIGHT, GATE_RING_HEIGHT, GATES, gateLook, type GateLook, ITEM_COLORS, OBJECT_KINDS, OBJECT_SHAPES, type ItemColor, type BorderMaterial, type BumpPattern, type RoadSignKind, type SignSide, type Effect, type ObjectShape, type Surface, type Track, type TrackMap, type TrackObjectKind, type TrackPoint,
+  GATE_HEIGHT, GATE_RING_HEIGHT, GATES, gateLook, type GateLook, ITEM_COLORS, OBJECT_KINDS, OBJECT_SHAPES, type ItemColor, type BorderMaterial, type BumpPattern, type RoadSignKind, type SignSide, type Effect, type ObjectShape, type Surface, type Track, type TrackMap, type TrackObject, type TrackObjectKind, type TrackPoint,
 } from "./track";
 
 // `?session=name` keeps a separate autosaved track (e.g. for testing without touching the main one).
@@ -195,7 +195,8 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
   smoothStrengthSlider(toolbar);
   separator();
   const placeTitles: Record<TrackObjectKind, string> = {
-    Item: "Click the road or a game block to put one of the game's items there, the kind chosen beside this button: pillars, turnstiles, barriers, lights ... (P)",
+    Item: "Click the road or a game block to put one of the game's items there, the kind chosen beside this button: pillars, turnstiles, barriers, lights ... "
+      + "Press and drag to turn it to the cursor before it is placed; Q / E and Ctrl+wheel turn it too. (P)",
     Hole: "Click the road to cut a hole into it (H)",
     Gap: "Click the road to leave a gap there, e.g. for a jump",
     Bump: "Click the road to put a bump (hump or dip) into it",
@@ -350,6 +351,7 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
     else if (key === "escape") {
       if (palette.isOpen) palette.close();
       else if (editor.insertMode) editor.setInsertMode(false);
+      else if (editor.cancelPlacedItemTurn()) { /* only the item being turned by a drag */ }
       else if (editor.placeMode) editor.endPlacing();
       else if (editor.blockPlace) editor.setBlockPlaceMode(null);
       else if (editor.pinMode) editor.setPinMode(false);
@@ -666,7 +668,7 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
   const obj = s?.kind === "object" ? t.objects[s.index] : undefined;
   const key = `${editor.active}/${editor.map.tracks.length}:${s?.kind}:${s && "index" in s ? s.index : ""}:${t.points.length}:${t.closed}:${seg?.surface}:${seg?.effect}:${seg?.borders}:${seg?.borderMaterial}:${seg?.underside}:${seg?.undersideMaterial}:${seg?.bumps}:${seg?.signs}`
     + `:${(s?.kind === "point" || s?.kind === "handle") ? `${t.points[s.index]?.borders}:${(t.points[s.index]?.edgeAnchor ?? 0) > 0}:${t.points[s.index]?.waypoint}:${editor.map.tracks.flatMap((tr) => tr.points.map((q) => q.checkpointGroup ?? 0)).join(",")}:${profileChoice}:${Object.keys(loadProfiles()).join("/")}` : ""}`
-    + `:${t.objects.length}:${obj?.kind}:${obj?.on ?? ""}:${obj?.item ?? ""}:${!!itemCatalog()}:${obj?.shape}:${obj?.look ?? ""}:${obj?.gate ?? ""}:${obj?.checkpointGroup ?? ""}:${editor.map.tracks.flatMap((tr) => tr.objects.map((q) => q.checkpointGroup ?? 0)).join(",")}:${t.closed}:${editor.map.blocks.length}:${!!editor.library}`
+    + `:${t.objects.length}:${obj?.kind}:${obj?.repeat ? (obj.repeat.count > 0 ? 2 : 1) : 0}:${obj?.on ?? ""}:${obj?.item ?? ""}:${!!itemCatalog()}:${obj?.shape}:${obj?.look ?? ""}:${obj?.gate ?? ""}:${obj?.checkpointGroup ?? ""}:${editor.map.tracks.flatMap((tr) => tr.objects.map((q) => q.checkpointGroup ?? 0)).join(",")}:${t.closed}:${editor.map.blocks.length}:${!!editor.library}`
     + `:${scenery.mode}:${scenery.hills}:${scenery.cliffs === 0}:${scenery.forest === "none"}:${!!editor.map.terrain}:${paint.brush}:${editor.map.environment ?? ""}`
     + `:${s?.kind === "item" ? `${editor.map.items?.[s.index]?.name}:${editor.map.items?.length}` : ""}`
     + `:${s?.kind === "block" ? !!editor.map.blocks[s.index]?.free : ""}:${s?.kind === "blocks" || s?.kind === "points" ? `${s.kind}${s.indices.join(",")}` : ""}`
@@ -1199,6 +1201,34 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
         rangeField(root, "Offset m", -32, 32, 0.1, () => o().offset, (v) => set("Offset", (x) => (x.offset = v)), 256);
         rangeField(root, "Turn °", -180, 180, 1, () => o().turn ?? 0, (v) => set("Turn", (x) => { if (v) x.turn = Math.max(-360, Math.min(360, v)); else delete x.turn; }), 360);
         rangeField(root, "Raise m", -8, 32, 0.1, () => o().raise ?? 0, (v) => set("Raise", (x) => { if (v) x.raise = Math.max(-64, Math.min(256, v)); else delete x.raise; }), 256);
+        // The item again along the road (and on its other side): TrackObject.repeat.
+        section("Repeat along the road");
+        const repeat = (key: string, fn: (r: NonNullable<TrackObject["repeat"]>) => void) => set(`Repeat${key}`, (x) => {
+          const r = (x.repeat ??= { count: 0, spacing: 8 });
+          fn(r);
+          if (r.count <= 0 && !r.mirror) delete x.repeat;
+        });
+        numberField(root, "Copies", () => o().repeat?.count ?? 0, (v) => {
+          // Copies of an item at the road's edge follow the edge, unless chosen otherwise.
+          const atEdge = !o().repeat?.count && editor.itemAtEdge(s.index);
+          repeat("Count", (r) => {
+            r.count = Math.max(0, Math.min(1000, Math.round(v)));
+            if (atEdge && r.count > 0) r.edge = true;
+          });
+        }, 1);
+        if ((obj.repeat?.count ?? 0) > 0) {
+          numberField(root, "Every m", () => o().repeat?.spacing ?? 8, (v) => repeat("Spacing", (r) => {
+            if (v !== 0) r.spacing = Math.sign(v) * Math.max(0.5, Math.min(2000, Math.abs(v)));
+          }), 1);
+          checkbox(root, "Follow the road's edge", () => !!o().repeat?.edge, (v) => repeat("Edge", (r) => { if (v) r.edge = true; else delete r.edge; }));
+        }
+        checkbox(root, "Other side too", () => !!o().repeat?.mirror, (v) => repeat("Mirror", (r) => { if (v) r.mirror = true; else delete r.mirror; }));
+        if (obj.repeat) buttonRow(root, [{ label: "Split into single items", onClick: () => editor.splitRepeat(s.index) }]);
+        hint(root, "Copies: the item again further along the road, as it stands here (offset, turn, raise) and with the items attached to it, "
+          + "over segment borders. Every: meters of road between them (negative: back along the road). They stop at the track's end (on a closed "
+          + "track before they come round to the item) and are left out over gaps, so a high number fills the road. Follow the road's edge: where "
+          + "the road gets wider or narrower the copies keep the item's distance to the edge, not to the middle. Other side too: the item and each "
+          + "copy mirrored on the road's other side. All of them change with this item; Split makes them items of their own.");
       }
     } else if (obj.kind === "Gate") {
       // (Start / finish for laps only on a closed track, as before.)
@@ -1279,7 +1309,7 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
           : "The editor shows a stand-in of its size and colour, not the game's model; how it sits is best checked in game "
             + "(Raise lifts or sinks it). ")
         + "Not every item takes the game's colour. To attach another item to it, choose that item and point at this one: "
-        + "the new one snaps on as in the game (Q / E turn it, R takes its other end, Shift sets it on the surface instead).",
+        + "the new one snaps on as in the game (Q / E or a drag turn it, R takes its other end, Shift sets it on the surface instead).",
       Hole: "Drag the marker to move the hole along and across the road. It cuts through the road (and its boost marking) and "
         + "always stays inside the driving surface. Length runs along the road, width across it.",
       Gap: "Drag the marker to move the gap along the road. The road is left out over its whole width, with closed ends, "

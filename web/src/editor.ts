@@ -9,12 +9,12 @@ import { BlockLayer, blockMatrix, blockSize, freeRotation, GHOST_OPACITY, GROUND
 import { generateScenery, landPieces, roadColumns, roadFootprint, type SceneryLandOptions } from "./scenery";
 import { ItemLayer } from "./items";
 import { DEFAULT_ITEM, itemCatalog, itemLabel, loadItemCatalog, type CatalogItem, type ItemFamily } from "./placeables";
-import { attachItem } from "./attach";
+import { attachItem, type Attachment } from "./attach";
 import { generateTerrain, terrainPieces, type TerrainDebug } from "./terrain";
 import { buildTerrainGrid, meshHeightAt, plantOnTerrain, terrainHeight } from "./ownTerrain";
 import {
   add, appendPoint, deletePoint, GATES, gateLook, gatePanel, bezierAt, BLOCK_CELL, BLOCK_LEVEL, closestOnSegment, MAP_HALF_EXTENT, WORLD_HALF_EXTENT, newObject, newTrack, segmentBezier, splitSegment, wrapBank, normalize, setHandle, sub, syncSegments,
-  type ItemColor, type TerrainGrid, type TerrainSurface, type Track, type TrackMap, type TrackObjectKind, type TrackPoint, type Vec3, type VanillaBlock, type VanillaItem,
+  type ItemColor, type TerrainGrid, type TerrainSurface, type Track, type TrackMap, type TrackObject, type TrackObjectKind, type TrackPoint, type Vec3, type VanillaBlock, type VanillaItem,
 } from "./track";
 
 export type Selection =
@@ -193,6 +193,10 @@ const REACTOR_EFFECTS = [3, 4];
 const SCREEN_SIZE = 0.011;
 const OBJECT_MARKER = new THREE.OctahedronGeometry(1.1);
 const DRAG_THRESHOLD_PX = 3;
+/** With an item in hand: a press dragged this far turns the item (less is still a click). */
+const TURN_DRAG_PX = 8;
+/** Degrees a turn drag goes by with Snap on (as Shift+Q / E), and per pixel where the turn's plane is seen edge on. */
+const TURN_STEP = 15, TURN_PER_PX = 0.5;
 
 /** Raise and lower move the land this many metres per dab at strength 1 (at the brush's middle). */
 export const RAISE_PER_STRENGTH = 6;
@@ -502,6 +506,16 @@ export class Editor {
   private hover: Pick | null = null;
   private drag: Drag | null = null;
   private clickStart: { x: number; y: number } | null = null;
+  /**
+   * How the item in hand turns where it is shown: about `axis` through `pivot` (world), `zero` being the way its
+   * reference direction points with no turn (on a road: along it; on a block: north).
+   */
+  private placeFrame: { pivot: THREE.Vector3; axis: THREE.Vector3; zero: THREE.Vector3 } | null = null;
+  /**
+   * A press with an item in hand: the press itself (where the item goes), the turn it had then, and once it is dragged
+   * far enough (`active`) the frame the drag turns it in (`edgeOn`: seen from the side, so it goes by the cursor's x).
+   */
+  private turnDrag: { anchor: PointerEvent; spin: number; active: boolean; frame: NonNullable<Editor["placeFrame"]> | null; edgeOn: boolean } | null = null;
   /** Rectangle selection of blocks: a left drag that started on nothing draggable (Shift adds, Ctrl removes). */
   private marquee: { pointerId: number; x: number; y: number; el: HTMLDivElement } | null = null;
   private rightClickStart: { x: number; y: number } | null = null;
@@ -1003,6 +1017,117 @@ export class Editor {
     return true;
   }
 
+  /**
+   * A press dragged with an item in hand: the item stays where it was pressed and turns to the cursor (its reference
+   * direction points at it), in steps with Snap on (Ctrl: freely); releasing places it.
+   */
+  private dragPlacedItemTurn(e: PointerEvent): void {
+    const drag = this.turnDrag!;
+    if (!drag.active) {
+      if (Math.hypot(e.clientX - drag.anchor.clientX, e.clientY - drag.anchor.clientY) < TURN_DRAG_PX) return;
+      this.updatePlacePreview(drag.anchor);
+      const frame = this.placeFrame;
+      if (!frame) return;
+      drag.frame = { pivot: frame.pivot.clone(), axis: frame.axis.clone(), zero: frame.zero.clone() };
+      drag.edgeOn = Math.abs(frame.pivot.clone().sub(this.camera.position).normalize().dot(frame.axis)) < 0.2;
+      drag.active = true;
+      try { this.renderer.domElement.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
+    }
+    const { pivot, axis, zero } = drag.frame!;
+    let spin: number;
+    if (drag.edgeOn) spin = drag.spin + (e.clientX - drag.anchor.clientX) * TURN_PER_PX;
+    else {
+      const at = this.rayFrom(e).ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(axis, pivot), new THREE.Vector3());
+      const to = at?.sub(pivot);
+      if (!to || to.lengthSq() < 1e-6) return;
+      spin = (Math.atan2(axis.dot(new THREE.Vector3().crossVectors(zero, to)), zero.dot(to)) * 180) / Math.PI;
+    }
+    this.placeSpin = wrapBank(this.snapStep > 0 && !e.ctrlKey ? Math.round(spin / TURN_STEP) * TURN_STEP : spin);
+    this.updatePlacePreview(drag.anchor);
+    if (this.placeTarget) this.showLabel(e, `Turned ${this.placeSpin}° — release to place, Esc or right button: not this one`);
+  }
+
+  /** Whether an object of the active track stands at the road's edge or beyond it (within 1.5 m of it). */
+  itemAtEdge(index: number): boolean {
+    const o = this.track.objects[index], p = this.placement(index);
+    return !!o && !!p && Math.abs(o.offset) >= this.roadHalfWidth(p.distance) - 1.5;
+  }
+
+  /**
+   * A repeated item (TrackObject.repeat) of the active track becomes single items: one object for each copy that is
+   * built (as the preview has them), where it stands, each with its own copies of the items attached to the original.
+   * Returns how many objects that added.
+   */
+  splitRepeat(index: number): number {
+    if (!this.track.objects[index]?.repeat) return 0;
+    const copies = this.view.items.filter((p) => p.object === index && p.copy > 0);
+    const before = this.track.objects.length;
+    this.edit((t) => {
+      const original = t.objects[index];
+      delete original.repeat;
+      // The items attached to it (and to those), each after the one it is on.
+      const attached: TrackObject[] = [];
+      for (const ids = new Set(original.id ? [original.id] : []); ;) {
+        const more = t.objects.filter((x) => x.on && ids.has(x.on) && !attached.includes(x));
+        if (more.length === 0) break;
+        for (const x of more) {
+          attached.push(x);
+          if (x.id) ids.add(x.id);
+        }
+      }
+      let next = 1 + Math.max(0, ...t.objects.map((x) => x.id ?? 0));
+      const r = (v: number) => Math.round(v * 1000) / 1000 + 0;
+      for (const p of copies) {
+        const { segment, at } = this.segmentAt(p.distance);
+        const copy: TrackObject = { ...structuredClone(original), segment, at, offset: r(p.offset) };
+        if (r(p.turn)) copy.turn = r(p.turn); else delete copy.turn;
+        const ids = new Map<number, number>();
+        if (original.id) ids.set(original.id, (copy.id = next++));
+        t.objects.push(copy);
+        for (const x of attached) {
+          const own = { ...structuredClone(x), segment, at, on: ids.get(x.on!) };
+          if (x.id) ids.set(x.id, (own.id = next++));
+          t.objects.push(own);
+        }
+      }
+    }, true);
+    return this.track.objects.length - before;
+  }
+
+  /** Esc or the right button during a turn drag: that item is not placed, and the item in hand is turned as before. */
+  cancelPlacedItemTurn(): boolean {
+    const drag = this.turnDrag;
+    if (!drag) return false;
+    this.turnDrag = null;
+    this.clickStart = null;
+    if (!drag.active) return false;
+    this.placeSpin = drag.spin;
+    if (this.lastPointer) {
+      try { this.renderer.domElement.releasePointerCapture(this.lastPointer.pointerId); } catch { /* not captured */ }
+      this.updatePlacePreview(this.lastPointer);
+    }
+    return true;
+  }
+
+  /**
+   * How an item attached to another one turns with the turn in hand: the frame of placeFrame, for the attachment `a`
+   * to the item at `on` (its world matrix, the place pointed at).
+   */
+  private attachTurnFrame(target: CatalogItem, item: CatalogItem, on: { matrix: THREE.Matrix4; point: THREE.Vector3; hit: THREE.Vector3; normal: THREE.Vector3 },
+    surface: boolean, a: Attachment): NonNullable<Editor["placeFrame"]> {
+    // The axis: what a quarter more of turn turns it about.
+    const more = attachItem(target, item, on.hit, on.normal, { choice: this.placeChoice, spin: this.placeSpin + 90, surface });
+    const now = new THREE.Quaternion(...a.rot);
+    const by = new THREE.Quaternion(...more.rot).multiply(now.clone().invert());
+    const axis = new THREE.Vector3(by.x, by.y, by.z).multiplyScalar(by.w < 0 ? -1 : 1).normalize().transformDirection(on.matrix);
+    // The reference direction: the item's up, or its forward where it turns about its up.
+    const world = on.matrix.clone().multiply(new THREE.Matrix4().makeRotationFromQuaternion(now));
+    let zero = new THREE.Vector3().setFromMatrixColumn(world, 1);
+    if (Math.abs(zero.dot(axis)) > 0.7) zero = new THREE.Vector3().setFromMatrixColumn(world, 2);
+    zero.addScaledVector(axis, -zero.dot(axis)).normalize().applyAxisAngle(axis, (-this.placeSpin * Math.PI) / 180);
+    return { pivot: on.point.clone(), axis, zero };
+  }
+
   /** Esc or a right click while placing: puts the item in hand away, and selects the one placed last (to adjust it). */
   endPlacing(): void {
     const last = this.placedLast;
@@ -1363,12 +1488,15 @@ export class Editor {
       const a = attachItem(theirs.item, own.item, onItem.hit, onItem.normal, { choice: this.placeChoice, spin: this.placeSpin, surface: e.shiftKey });
       matrix = onItem.matrix.clone().multiply(new THREE.Matrix4().compose(new THREE.Vector3(...a.pos), new THREE.Quaternion(...a.rot), new THREE.Vector3(1, 1, 1)));
       at = onItem.point;
+      this.placeFrame = this.attachTurnFrame(theirs.item, own.item, onItem, e.shiftKey, a);
       label = `Click to attach to ${itemLabel(onItem.name)}: ${itemLabel(this.placeItem.name)}`
-        + (a.magnets ? ` (Q / E turn${a.choices > 1 ? ", R other end" : ""}, Shift: on its surface)` : " (Q / E turn)");
+        + (a.magnets ? ` (Q / E or drag: turn${a.choices > 1 ? ", R other end" : ""}, Shift: on its surface)` : " (Q / E or drag: turn)");
     } else if (onBlock) {
       matrix = this.surfaceMatrix(own.item, onBlock.point, onBlock.normal, this.placeSpin);
       at = onBlock.point;
-      label = `Click to place on the block: ${itemLabel(this.placeItem.name)} (Q / E turn)`;
+      const up = onBlock.normal.clone().normalize();
+      this.placeFrame = { pivot: at.clone(), axis: up.clone().negate(), zero: this.surfaceAxes(up).along };
+      label = `Click to place on the block: ${itemLabel(this.placeItem.name)} (Q / E or drag: turn)`;
     } else return false;
     this.placeTarget = { segment: 0, at: 0, offset: 0, map: this.mapItemPlace(matrix) };
     const ready = !!this.itemGhostReady();
@@ -2455,17 +2583,20 @@ export class Editor {
     if (delta === 0) return;
     // Ctrl+wheel: level of the block being placed or the selected block (wheel up = higher). Touchpads send many small
     // steps, so they add up to one level per notch-sized amount.
-    if ((e.ctrlKey || e.metaKey) && (this.blockPlace || this.selectedBlocks().length > 0)) {
+    // With an item in hand it turns the item instead, a fine step (15°) each (wheel up = to the right).
+    const turning = this.placeMode === "Item";
+    if ((e.ctrlKey || e.metaKey) && (turning || this.blockPlace || this.selectedBlocks().length > 0)) {
       this.commitField();
+      const step = (by: number) => void (turning ? this.turnPlacedItem(by, true) : this.raiseBlock(by));
       // A mouse wheel notch (one event of 50+ px) is one level; touchpad deltas add up to the same amount.
       if (Math.abs(delta) >= WHEEL_LEVEL_STEP / 2) {
         this.wheelLevel = 0;
-        this.raiseBlock(delta < 0 ? 1 : -1);
+        step(delta < 0 ? 1 : -1);
         return;
       }
       this.wheelLevel += delta;
       if (Math.abs(this.wheelLevel) >= WHEEL_LEVEL_STEP) {
-        this.raiseBlock(this.wheelLevel < 0 ? 1 : -1);
+        step(this.wheelLevel < 0 ? 1 : -1);
         this.wheelLevel = 0;
       }
       return;
@@ -2889,6 +3020,8 @@ export class Editor {
     // Insert/place mode: clicks insert (handled on pointer up).
     if (this.insertMode || this.placeMode || this.blockPlace || this.pinMode) {
       this.clickStart = { x: e.clientX, y: e.clientY };
+      // An item in hand: dragging from here turns it (see dragPlacedItemTurn).
+      this.turnDrag = this.placeMode === "Item" ? { anchor: e, spin: this.placeSpin, active: false, frame: null, edgeOn: false } : null;
       return;
     }
 
@@ -2999,6 +3132,12 @@ export class Editor {
       this.continueDrag(e);
       return;
     }
+    if (this.turnDrag && this.placeMode === "Item" && e.buttons) {
+      // (A second button pressed while one is held comes as a move.)
+      if (e.buttons & 2) this.cancelPlacedItemTurn();
+      else if (e.buttons & 1) this.dragPlacedItemTurn(e);
+      return;
+    }
     // Hover picking against the road can be costly; do it at most once per frame.
     if (!this.hoverQueued && !e.buttons) {
       this.hoverQueued = true;
@@ -3061,7 +3200,13 @@ export class Editor {
 
     const start = this.clickStart;
     this.clickStart = null;
-    if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) > DRAG_THRESHOLD_PX) return;
+    // An item in hand goes where it was pressed, however far the press was dragged (that turned it).
+    const turned = this.placeMode === "Item" ? this.turnDrag : null;
+    this.turnDrag = null;
+    if (turned?.active) {
+      try { this.renderer.domElement.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
+    }
+    if (!start || (!turned && Math.hypot(e.clientX - start.x, e.clientY - start.y) > DRAG_THRESHOLD_PX)) return;
     if (this.axisGizmoEnabled && this.axisGizmo.dragging) return;
 
     if (this.pinMode) {
@@ -3081,7 +3226,7 @@ export class Editor {
     }
 
     if (this.placeMode) {
-      this.updatePlacePreview(e);
+      this.updatePlacePreview(turned ? turned.anchor : e);
       const target = this.placeTarget, kind = this.placeMode;
       if (!target) return;
       const like = this.placeItem;
@@ -3614,7 +3759,16 @@ export class Editor {
     if (!r?.face || r.faceIndex == null) return null;
     // (An item without a model is hit by its stand-in in the road's mesh, which carries -1 - its object.)
     const object = r === onModel ? (r.object.userData.object as number) : -1 - this.roadSegments[r.faceIndex];
-    const placed = object >= 0 ? this.view.items.find((i) => i.object === object) : undefined;
+    // Which of the object's instances (itself or one of its copies along the road): the model hit, else the nearest.
+    let placed = r === onModel ? (r.object.userData.placement as ItemPlacement | undefined) : undefined;
+    if (!placed && object >= 0) {
+      let nearest = Infinity;
+      for (const i of this.view.items) {
+        if (i.object !== object) continue;
+        const d = r.point.distanceToSquared(new THREE.Vector3(...i.origin));
+        if (d < nearest) { nearest = d; placed = i; }
+      }
+    }
     if (!placed) return null;
     const up = new THREE.Vector3(...placed.up), forward = new THREE.Vector3(...placed.forward);
     const matrix = new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(up, forward).normalize(), up, forward).setPosition(...placed.origin);
@@ -3681,6 +3835,7 @@ export class Editor {
    * that track the active one).
    */
   private updatePlacePreview(e: PointerEvent): void {
+    this.placeFrame = null;
     const under = this.placeMode ? this.trackUnder(e, this.placeMode === "Item") : { track: this.active, distance: Infinity };
     // An item goes on a game block too (or on an item standing on one), where that is nearer than any road.
     if (this.placeMode === "Item" && this.previewPlaceOnBlocks(e, under.distance)) return;
@@ -3702,6 +3857,7 @@ export class Editor {
       const o = this.track.objects[onItem.object];
       const a = attachItem(theirs.item, own.item, onItem.hit, onItem.normal, { choice: this.placeChoice, spin: this.placeSpin, surface: e.shiftKey });
       this.placeTarget = { segment: o.segment, at: o.at, offset: 0, attach: { on: onItem.object, pos: a.pos, rot: a.rot } };
+      this.placeFrame = this.attachTurnFrame(theirs.item, own.item, onItem, e.shiftKey, a);
       const ready = !!this.itemGhostReady();
       if (ready) {
         this.itemGhost.matrix.copy(onItem.matrix).multiply(new THREE.Matrix4().compose(new THREE.Vector3(...a.pos), new THREE.Quaternion(...a.rot), new THREE.Vector3(1, 1, 1)));
@@ -3711,7 +3867,7 @@ export class Editor {
       this.insertMarker.position.copy(onItem.point);
       this.insertMarker.visible = !ready;
       this.showLabel(e, `Click to attach to ${itemLabel(onItem.name)}: ${itemLabel(this.placeItem.name)}`
-        + (a.magnets ? ` (Q / E turn${a.choices > 1 ? ", R other end" : ""}, Shift: on its surface)` : " (Q / E turn)"));
+        + (a.magnets ? ` (Q / E or drag: turn${a.choices > 1 ? ", R other end" : ""}, Shift: on its surface)` : " (Q / E or drag: turn)"));
       return;
     }
     const hit = this.surfaceHit(e);
@@ -3727,7 +3883,10 @@ export class Editor {
     this.insertMarker.position.copy(hit.point);
     // Items show as a ghost of themselves; the marker stands in until the ghost's shape is there.
     this.insertMarker.visible = !(this.placeMode === "Item" && this.showItemGhost(hit));
-    this.showLabel(e, this.placeMode === "Item" ? `Click to place: ${itemLabel(this.placeItem.name)}` : `Click to place a ${this.placeMode.toLowerCase()}`);
+    // An item turns about the road's normal, from facing along the road.
+    if (this.placeMode === "Item")
+      this.placeFrame = { pivot: hit.point.clone(), axis: new THREE.Vector3().crossVectors(hit.along, hit.right).normalize(), zero: hit.along.clone() };
+    this.showLabel(e, this.placeMode === "Item" ? `Click to place: ${itemLabel(this.placeItem.name)} (Q / E or drag: turn)` : `Click to place a ${this.placeMode.toLowerCase()}`);
   }
 
   /** Moves the insert marker to the point on the track's center line closest to where the cursor hits the road. */
@@ -3950,6 +4109,7 @@ export class Editor {
         model.matrix.copy(matrix);
         model.matrixWorld.copy(matrix); // (the road it hangs on is not moved)
         model.userData.object = item.object;
+        model.userData.placement = item;
         road.add(model);
       }).catch((err) => console.warn(err));
     }

@@ -360,6 +360,18 @@ public sealed class TrackObject
     /// (X across, Y up, Z along) by <see cref="LocalPosition"/> and <see cref="LocalTurn"/>.
     /// </summary>
     public int On { get; set; }
+    /// <summary>
+    /// Items on the road: built again along it, <see cref="RepeatCount"/> more times every <see cref="RepeatSpacing"/>
+    /// meters of track (negative: back along the road), each as the item itself stands on the road there: same offset,
+    /// turn and raise, and with the items attached to it. Copies stop at the end of an open track and before they come
+    /// round to the item on a closed one; those over a gap are left out. See PlacedItems.Instances.
+    /// </summary>
+    public int RepeatCount { get; set; }
+    public double RepeatSpacing { get; set; } = 8;
+    /// <summary>The copies keep the item's distance to the road's edge on its side (where the road's width changes), not its offset from the middle.</summary>
+    public bool RepeatEdge { get; set; }
+    /// <summary>The item and each copy stand on the other side of the road as well, mirrored (offset and turn the other way).</summary>
+    public bool RepeatMirror { get; set; }
     public Vec3d LocalPosition { get; set; }
     public System.Numerics.Quaternion LocalTurn { get; set; } = System.Numerics.Quaternion.Identity;
     /// <summary>

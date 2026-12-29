@@ -19,7 +19,13 @@ public static class PlacedItems
     public const double Beside = 64;
 
     /// <summary>One placed item: its origin and its axes in track space (X = up × forward, as the game turns items).</summary>
-    public readonly record struct Placed(TrackObject Object, PlaceableItem Item, Vec3d Origin, Vec3d Forward, Vec3d Up);
+    /// <summary>
+    /// An item as it is built. <paramref name="Copy"/>: 0 the object itself, 1.. its copies along the road (and on the
+    /// other side), see <see cref="Instances"/>; an attached item has the copy number of the one it is on. For items on
+    /// the road also where: the track distance, the offset from the middle and the turn (degrees) it stands at.
+    /// </summary>
+    public readonly record struct Placed(TrackObject Object, PlaceableItem Item, Vec3d Origin, Vec3d Forward, Vec3d Up,
+        int Copy = 0, double Distance = 0, double Offset = 0, double Turn = 0);
 
     /// <summary>The catalogue's item an object is, or null: not an item, or a name the catalogue does not have.</summary>
     public static PlaceableItem? ItemOf(TrackObject o) => o.Kind switch
@@ -46,13 +52,49 @@ public static class PlacedItems
     /// Where an item stands across the road and whether it is built: obstacles inside the driving surface and not in a
     /// gap; the others anywhere up to <see cref="Beside"/> past the road's edges.
     /// </summary>
-    internal static (double Across, bool Placed) Footing(TrackObject o, IReadOnlyList<Ring> rings, double distance, List<(double Start, double End)> gaps)
+    internal static (double Across, bool Placed) Footing(TrackObject o, IReadOnlyList<Ring> rings, double distance, List<(double Start, double End)> gaps) =>
+        ItemOf(o) is { } item ? Footing(item, o.Offset, o.Turn, rings, distance, gaps) : (o.Offset, false);
+
+    private static (double Across, bool Placed) Footing(PlaceableItem item, double offset, double turn, IReadOnlyList<Ring> rings, double distance,
+        List<(double Start, double End)> gaps)
     {
-        if (ItemOf(o) is not { } item) return (o.Offset, false);
         var half = TrackObjects.RingAt(rings, distance).Width / 2;
-        if (!item.Family.OnRoad) return (Math.Clamp(o.Offset, -half - Beside, half + Beside), true);
-        var halfWidth = Math.Min(HalfWidth(item, o.Turn), half);
-        return (Math.Clamp(o.Offset, -half + halfWidth, half - halfWidth), !gaps.Any(g => distance >= g.Start && distance <= g.End));
+        if (!item.Family.OnRoad) return (Math.Clamp(offset, -half - Beside, half + Beside), true);
+        var halfWidth = Math.Min(HalfWidth(item, turn), half);
+        return (Math.Clamp(offset, -half + halfWidth, half - halfWidth), !gaps.Any(g => distance >= g.Start && distance <= g.End));
+    }
+
+    /// <summary>
+    /// Where an item on the road is built: itself (first), and its copies along the road and on the other side
+    /// (TrackObject.RepeatCount, RepeatSpacing, RepeatEdge, RepeatMirror), each with the track distance, the offset from
+    /// the middle and the turn it stands at. Copies run on over segment borders, stop at the end of an open track and
+    /// before they come round to the item on a closed one, and are left out over gaps.
+    /// </summary>
+    internal static IEnumerable<(double Distance, double Offset, double Turn)> Instances(TrackObject o, IReadOnlyList<Ring> rings, double distance,
+        bool closed, List<(double Start, double End)> gaps)
+    {
+        var item = o.Kind == TrackObjectKind.Item && o.On <= 0;
+        var mirror = item && o.RepeatMirror && o.Offset != 0;
+        yield return (distance, o.Offset, o.Turn);
+        if (mirror) yield return (distance, -o.Offset, -o.Turn);
+        if (!item || o.RepeatCount <= 0 || o.RepeatSpacing == 0) yield break;
+        var total = rings[^1].Distance;
+        // How far inside the road's edge the item stands (negative: beyond it).
+        var inside = TrackObjects.RingAt(rings, distance).Width / 2 - Math.Abs(o.Offset);
+        for (var k = 1; k <= o.RepeatCount; k++)
+        {
+            var d = distance + k * o.RepeatSpacing;
+            if (closed)
+            {
+                if (Math.Abs(k * o.RepeatSpacing) > total - Math.Abs(o.RepeatSpacing) / 2) yield break;
+                d = (d % total + total) % total;
+            }
+            else if (d < 0 || d > total) yield break;
+            if (gaps.Any(g => d >= g.Start && d <= g.End)) continue;
+            var offset = o.RepeatEdge && o.Offset != 0 ? Math.Sign(o.Offset) * (TrackObjects.RingAt(rings, d).Width / 2 - inside) : o.Offset;
+            yield return (d, offset, o.Turn);
+            if (mirror) yield return (d, -offset, -o.Turn);
+        }
     }
 
     /// <summary>The track's items that are built, where they stand.</summary>
@@ -60,25 +102,32 @@ public static class PlacedItems
     {
         var gaps = TrackObjects.GapRanges(track, segmentStarts);
         var attached = track.Objects.Any(o => o.On > 0);
-        var built = attached ? new Dictionary<int, Placed>() : null;
+        // (By the item's number: the item as it is built, itself and each of its copies.)
+        var built = attached ? new Dictionary<int, List<Placed>>() : null;
         foreach (var o in track.Objects)
         {
             if (o.On > 0 || o.Segment < 0 || o.Segment >= segmentStarts.Length - 1 || ItemOf(o) is not { } item) continue;
-            var distance = TrackObjects.CenterDistance(o, segmentStarts);
-            var (across, placed) = Footing(o, rings, distance, gaps);
-            if (!placed) continue;
-            var ring = TrackObjects.RingAt(rings, distance);
-            var (point, up) = TrackObjects.SurfacePointBeyond(ring, across);
-            var along = (ring.Tangent - up * Vec3d.Dot(ring.Tangent, up)).Normalized();
-            // Turned about the normal: positive towards the road's right.
-            var turn = (o.Turn + item.Turn) * Math.PI / 180;
-            var forward = turn == 0 ? along : (along * Math.Cos(turn) + Vec3d.Cross(along, up).Normalized() * Math.Sin(turn)).Normalized();
-            var origin = point + up * (o.Raise - item.Ground);
-            if (item.Centred)
-                origin -= Vec3d.Cross(up, forward).Normalized() * ((item.Box.MinX + item.Box.MaxX) / 2) + forward * ((item.Box.MinZ + item.Box.MaxZ) / 2);
-            var onRoad = new Placed(o, item, origin, forward, up);
-            if (o.Id > 0) built?.TryAdd(o.Id, onRoad);
-            yield return onRoad;
+            var copy = 0;
+            List<Placed>? all = null;
+            foreach (var (distance, offset, degrees) in Instances(o, rings, TrackObjects.CenterDistance(o, segmentStarts), track.Closed, gaps))
+            {
+                var number = copy++;
+                var (across, placed) = Footing(item, offset, degrees, rings, distance, gaps);
+                if (!placed) continue;
+                var ring = TrackObjects.RingAt(rings, distance);
+                var (point, up) = TrackObjects.SurfacePointBeyond(ring, across);
+                var along = (ring.Tangent - up * Vec3d.Dot(ring.Tangent, up)).Normalized();
+                // Turned about the normal: positive towards the road's right.
+                var turn = (degrees + item.Turn) * Math.PI / 180;
+                var forward = turn == 0 ? along : (along * Math.Cos(turn) + Vec3d.Cross(along, up).Normalized() * Math.Sin(turn)).Normalized();
+                var origin = point + up * (o.Raise - item.Ground);
+                if (item.Centred)
+                    origin -= Vec3d.Cross(up, forward).Normalized() * ((item.Box.MinX + item.Box.MaxX) / 2) + forward * ((item.Box.MinZ + item.Box.MaxZ) / 2);
+                var onRoad = new Placed(o, item, origin, forward, up, number, distance, offset, degrees);
+                if (o.Id > 0 && built is not null) (all ??= new()).Add(onRoad);
+                yield return onRoad;
+            }
+            if (all is not null) built!.TryAdd(o.Id, all);
         }
         if (built is null) yield break;
         // The attached ones, once the item they are attached to is built (an item attached to nothing built is not built).
@@ -89,16 +138,22 @@ public static class PlacedItems
             for (var i = waiting.Count - 1; i >= 0; i--)
             {
                 var o = waiting[i];
-                if (!built.TryGetValue(o.On, out var parent)) continue;
+                if (!built.TryGetValue(o.On, out var parents)) continue;
                 waiting.RemoveAt(i);
                 found = true;
-                var side = Vec3d.Cross(parent.Up, parent.Forward).Normalized();
-                Vec3d Out(Vector3 v) => side * v.X + parent.Up * v.Y + parent.Forward * v.Z;
-                var p = o.LocalPosition;
-                var placed = new Placed(o, ItemOf(o)!, parent.Origin + side * p.X + parent.Up * p.Y + parent.Forward * p.Z,
-                    Out(Vector3.Transform(Vector3.UnitZ, o.LocalTurn)).Normalized(), Out(Vector3.Transform(Vector3.UnitY, o.LocalTurn)).Normalized());
-                if (o.Id > 0) built.TryAdd(o.Id, placed);
-                yield return placed;
+                // On the item it is attached to, and on each copy of that one.
+                var all = new List<Placed>(parents.Count);
+                foreach (var parent in parents)
+                {
+                    var side = Vec3d.Cross(parent.Up, parent.Forward).Normalized();
+                    Vec3d Out(Vector3 v) => side * v.X + parent.Up * v.Y + parent.Forward * v.Z;
+                    var p = o.LocalPosition;
+                    var placed = new Placed(o, ItemOf(o)!, parent.Origin + side * p.X + parent.Up * p.Y + parent.Forward * p.Z,
+                        Out(Vector3.Transform(Vector3.UnitZ, o.LocalTurn)).Normalized(), Out(Vector3.Transform(Vector3.UnitY, o.LocalTurn)).Normalized(), parent.Copy);
+                    all.Add(placed);
+                    yield return placed;
+                }
+                if (o.Id > 0) built.TryAdd(o.Id, all);
             }
         }
     }

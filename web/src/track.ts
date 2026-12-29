@@ -276,6 +276,13 @@ export interface TrackObject {
   item?: string;
   /** Items: turned about the road's normal, degrees (0: facing along the road; positive: towards its right). */
   turn?: number;
+  /**
+   * Items on the road: built again along it, `count` more times every `spacing` meters of track (negative: back along
+   * the road), each standing on the road there as the item does (offset, turn, raise) and with the items attached to
+   * it. `edge`: the copies keep the item's distance to the road's edge instead of its offset from the middle;
+   * `mirror`: the item and each copy stand on the other side as well, mirrored. See PlacedItems.Instances in C#.
+   */
+  repeat?: { count: number; spacing: number; edge?: boolean; mirror?: boolean };
   /** Items: lifted off the road along its normal, meters. */
   raise?: number;
   /** Items that others are attached to: a number of its own in the track, which `on` names. */

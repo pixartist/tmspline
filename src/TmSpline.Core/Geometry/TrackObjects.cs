@@ -147,7 +147,7 @@ public static class TrackObjects
         var result = new List<ObjectPlacement>();
         // Items attached to other items are where those are: on top of the item itself.
         var attached = track.Objects.Any(o => o.On > 0)
-            ? PlacedItems.All(track, rings, segmentStarts).Where(p => p.Object.On > 0).ToDictionary(p => p.Object) : null;
+            ? PlacedItems.All(track, rings, segmentStarts).Where(p => p.Object.On > 0 && p.Copy == 0).ToDictionary(p => p.Object) : null;
         foreach (var o in track.Objects)
         {
             var d = CenterDistance(o, segmentStarts);

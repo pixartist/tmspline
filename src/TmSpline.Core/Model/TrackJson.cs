@@ -130,6 +130,9 @@ public static class TrackJson
         public int ExtraFlags { get; set; }
     }
 
+    /// <summary>The most copies one item is repeated in (TrackObject.RepeatCount).</summary>
+    public const int MaxRepeat = 1000;
+
     public sealed class ObjectDto
     {
         public TrackObjectKind Kind { get; set; }
@@ -160,6 +163,9 @@ public static class TrackJson
         public double[]? Pos { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public double[]? Rot { get; set; }
+        /// <summary>Items on the road built again along it (see TrackObject.RepeatCount); missing: just the item.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public RepeatDto? Repeat { get; set; }
         /// <summary>Gates: which (see TrackObject.Gate).</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? Gate { get; set; }
@@ -172,6 +178,18 @@ public static class TrackJson
         /// <summary>Checkpoint gates: the linked group; missing = not linked.</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public int? CheckpointGroup { get; set; }
+    }
+
+    public sealed class RepeatDto
+    {
+        /// <summary>Copies beyond the item itself.</summary>
+        public int Count { get; set; }
+        /// <summary>Meters of track between them (negative: back along the road).</summary>
+        public double Spacing { get; set; } = 8;
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Edge { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Mirror { get; set; }
     }
 
     public sealed class PointDto
@@ -360,6 +378,12 @@ public static class TrackJson
                 LocalTurn = o.Rot is { Length: 4 } rot && rot.All(double.IsFinite) && rot.Sum(v => v * v) > 1e-9
                     ? System.Numerics.Quaternion.Normalize(new System.Numerics.Quaternion((float)rot[0], (float)rot[1], (float)rot[2], (float)rot[3]))
                     : System.Numerics.Quaternion.Identity,
+                // (Only items standing on the road repeat; attached ones go with the item they are on.)
+                RepeatCount = o is { Kind: TrackObjectKind.Item, On: <= 0, Repeat: { } r } ? Math.Clamp(r.Count, 0, MaxRepeat) : 0,
+                RepeatSpacing = o.Repeat is { } rs && double.IsFinite(rs.Spacing) && rs.Spacing != 0
+                    ? Math.CopySign(Math.Clamp(Math.Abs(rs.Spacing), 0.5, 2000), rs.Spacing) : 8,
+                RepeatEdge = o is { Kind: TrackObjectKind.Item, On: <= 0, Repeat.Edge: true },
+                RepeatMirror = o is { Kind: TrackObjectKind.Item, On: <= 0, Repeat.Mirror: true },
             });
         track.SyncSegments();
         return track;
@@ -391,6 +415,8 @@ public static class TrackJson
             Item = o.Kind == TrackObjectKind.Item ? o.Item : null, Turn = o.Kind == TrackObjectKind.Item ? o.Turn : 0, Raise = o.Kind == TrackObjectKind.Item ? o.Raise : 0,
             Id = o.Id, On = o.On, Pos = o.On > 0 ? A(o.LocalPosition) : null,
             Rot = o.On > 0 ? [o.LocalTurn.X, o.LocalTurn.Y, o.LocalTurn.Z, o.LocalTurn.W] : null,
+            Repeat = o.RepeatCount > 0 || o.RepeatMirror
+                ? new RepeatDto { Count = o.RepeatCount, Spacing = o.RepeatSpacing, Edge = o.RepeatEdge, Mirror = o.RepeatMirror } : null,
             Plane = o.Plane ? null : false, CheckpointGroup = o.CheckpointGroup > 0 ? o.CheckpointGroup : null,
             Look = o.Kind == TrackObjectKind.Gate && o.Look != GateLook.Custom ? o.Look.ToString().ToLowerInvariant() : null,
         }).ToList(),
