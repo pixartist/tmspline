@@ -15,7 +15,7 @@ const CONTROLS: [string, string][] = [
   ["Ctrl+click ground", "Extend the track"],
   ["N / Del", "Add point at the end · delete point"],
   ["I, then click road", "Insert a point there (preview while hovering; Esc cancels)"],
-  ["P / H, then click road", "Place a pillar (obstacle) / cut a hole there (Gap button: leave out the road); drag the diamond marker to move it"],
+  ["P / H, then click road", "Place an item (the kind chosen beside the Item button: pillars, turnstiles, barriers, lights ...) / cut a hole there (Gap button: leave out the road); drag the diamond marker to move it"],
   ["B, then click map", "Place a vanilla game block (R rotate, PgUp/PgDn or Ctrl+wheel level, Tab grid / free, Esc or right click: done); drag the selected block"],
   ["Click / Shift+click block", "Select a block / add or remove it (several: drag one to move all, Del deletes, PgUp/PgDn raise)"],
   ["Shift+click point", "Add the point to the selection or remove it (several: drag one to move all, Del deletes)"],

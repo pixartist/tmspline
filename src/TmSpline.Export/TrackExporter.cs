@@ -50,8 +50,8 @@ public static class TrackExporter
             Environment = request.Map.Environment,
             // The map's blocks, and the tracks' gates as the game's gate blocks.
             Blocks = [.. request.Map.Blocks, .. MeshQualities.GameGates(request.Map, request.Quality)],
-            // Vanilla items: the map's own (trees ...) and the placed pillars as the game's obstacle pillars.
-            Items = [.. request.Map.Items, .. MeshQualities.GamePillars(request.Map, request.Quality)],
+            // Vanilla items: the map's own (trees ...) and the items placed on the tracks (pillars, obstacles, lights ...).
+            Items = [.. request.Map.Items, .. MeshQualities.GameItems(request.Map, request.Quality)],
         }, log);
 
         return new TrackExportResult(items.Count, meshes.Sum(m => m.Triangles.Count), length, itemFolder);

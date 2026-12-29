@@ -87,6 +87,19 @@ public static class TrackObjects
         return (ring.Position + ring.Right * x + ring.Up * y + normal * lift, normal);
     }
 
+    /// <summary>
+    /// As <see cref="SurfacePoint"/>, also beside the road: past an edge the surface is carried on flat, as it leaves the
+    /// edge (for items standing beside the road).
+    /// </summary>
+    public static (Vec3d Point, Vec3d Normal) SurfacePointBeyond(Ring ring, double across)
+    {
+        var half = ring.Width / 2;
+        var s = Math.Clamp(across, -half, half);
+        var (x, y, nx, ny, tx, ty, _) = RoadMeshBuilder.SurfaceSample(ring, s);
+        var over = across - s;
+        return (ring.Position + ring.Right * (x + tx * over) + ring.Up * (y + ty * over), (ring.Right * nx + ring.Up * ny).Normalized());
+    }
+
     /// <summary>Hole center and half sizes in surface coordinates, clamped so the hole stays inside the road.</summary>
     private static (double D, double S, double HalfLength, double HalfWidth) HoleExtent(TrackObject o, IReadOnlyList<Ring> rings, double[] segmentStarts)
     {
@@ -147,7 +160,8 @@ public static class TrackObjects
                     placed = end - start > 0.05;
                     break;
                 case TrackObjectKind.Pillar:
-                    (across, placed) = PillarBuilder.Footing(o, rings, d, gaps);
+                case TrackObjectKind.Item:
+                    (across, placed) = PlacedItems.Footing(o, rings, d, gaps);
                     break;
                 case TrackObjectKind.Bump:
                     across = o.Offset;
@@ -162,7 +176,7 @@ public static class TrackObjects
                 result.Add(new ObjectPlacement(foot, up, along, d, 0, placed));
                 continue;
             }
-            var (point, normal) = SurfacePoint(ring, across);
+            var (point, normal) = SurfacePointBeyond(ring, across);
             result.Add(new ObjectPlacement(point, normal, ring.Tangent, d, across, placed));
         }
         return result;
@@ -432,8 +446,9 @@ internal sealed class HoleCutter
 }
 
 /// <summary>
-/// Pillars: obstacles standing on the driving surface, along its normal (so they stay upright on banked and bent road,
-/// in pipes and loops). Their foot follows the surface; all pillars of a track go into one item.
+/// Pillars as geometry of our own: obstacles standing on the driving surface, along its normal, their foot following the
+/// surface. Since 0.3 placed pillars are the game's obstacle pillars, and since items one kind of them (PlacedItems):
+/// <see cref="Build"/> is only used by tools now. The sizes and the angles are still the items'.
 /// </summary>
 public static class PillarBuilder
 {
@@ -452,29 +467,6 @@ public static class PillarBuilder
     public static double GameSize(double width) => GameSizes.MinBy(s => Math.Abs(Math.Log(Math.Max(0.1, width) / s)));
 
     public static string GameItemName(double size) => $"ObstaclePillar{size:0}m";
-
-    /// <summary>
-    /// The track's pillars as the game's items: at their foot on the surface, upright to it and facing along the road,
-    /// turned as (yaw, pitch, roll) degrees for the anchored-object convention (Ry·Rx, roll innermost about Z).
-    /// </summary>
-    public static IEnumerable<VanillaItem> GameItems(Track track, IReadOnlyList<Ring> rings, double[] segmentStarts)
-    {
-        var gaps = TrackObjects.GapRanges(track, segmentStarts);
-        foreach (var o in track.Objects.Where(o => o.Kind == TrackObjectKind.Pillar && o.Segment >= 0 && o.Segment < segmentStarts.Length - 1))
-        {
-            var distance = TrackObjects.CenterDistance(o, segmentStarts);
-            var (across, placed) = Footing(o, rings, distance, gaps);
-            if (!placed) continue;
-            var ring = TrackObjects.RingAt(rings, distance);
-            var (point, up) = TrackObjects.SurfacePoint(ring, across);
-            var forward = (ring.Tangent - up * Vec3d.Dot(ring.Tangent, up)).Normalized();
-            var (yaw, pitch, roll) = UprightAngles(forward, up);
-            yield return new VanillaItem
-            {
-                Name = GameItemName(GameSize(o.Width)), Position = point, Yaw = yaw, Pitch = pitch, Roll = roll, Color = o.Color,
-            };
-        }
-    }
 
     /// <summary>
     /// An item's (yaw, pitch, roll) in degrees for the anchored-object convention, R = Ry(yaw)·Rx(pitch)·Rz(roll), so that

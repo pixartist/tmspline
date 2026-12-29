@@ -184,7 +184,7 @@ export const defaultSegment = (): TrackSegment => ({
   signs: "None", signSide: "Both", signSpacing: 16,
 });
 
-export const OBJECT_KINDS = ["Pillar", "Hole", "Gap", "Bump", "Gate"] as const;
+export const OBJECT_KINDS = ["Item", "Hole", "Gap", "Bump", "Gate"] as const;
 /** A ring gate's height: where the road runs in the ring (its middle, where a road of 26 m fits). */
 export const GATE_RING_HEIGHT = 16;
 /** The game's flat gate for a gate (mirrors GateObjects.Panel in the core). */
@@ -238,7 +238,8 @@ export type ObjectShape = (typeof OBJECT_SHAPES)[number];
 
 /**
  * Something placed on the track (mirrors TrackObject in C#). Anchored to a segment, so edits elsewhere do not move it.
- * Pillar: an obstacle standing on the road. Hole: a cut through the road. Gap: the road left out (a jump).
+ * Item: one of the game's items standing on the road or beside it (pillars, turnstiles, barriers, lights ...; the kinds
+ * are in placeables.ts). Hole: a cut through the road. Gap: the road left out (a jump).
  */
 export interface TrackObject {
   kind: TrackObjectKind;
@@ -247,13 +248,13 @@ export interface TrackObject {
   at: number;
   /** Center across the driving surface in meters, measured along the surface (positive = right). Not used by gaps. */
   offset: number;
-  /** Outline of holes and pillars. */
+  /** Outline of holes and bumps. */
   shape: ObjectShape;
   /** Size along the road in meters. */
   length: number;
-  /** Size across the road in meters (holes, pillars). */
+  /** Size across the road in meters (holes, bumps). */
   width: number;
-  /** Pillars: how far they stand up from the road; bumps: how high the hump is (negative: a dip), in meters. */
+  /** Bumps: how high the hump is (negative: a dip), in meters; gates: their height. */
   height: number;
   /** Gates: which (a key of GATES). */
   gate?: string;
@@ -269,14 +270,21 @@ export interface TrackObject {
    * any of them is enough, e.g. on alternative routes); they may sit on different tracks.
    */
   checkpointGroup?: number;
-  /** Pillars: the game item's colour (absent: Default). */
+  /** Items: the game's colour for the item (absent: Default). */
   color?: ItemColor;
+  /** Items: the game item's name, one of the catalogue's (placeables.ts). */
+  item?: string;
+  /** Items: turned about the road's normal, degrees (0: facing along the road; positive: towards its right). */
+  turn?: number;
+  /** Items: lifted off the road along its normal, meters. */
+  raise?: number;
 }
 
-export function newObject(kind: TrackObjectKind, segment: number, at: number, offset: number): TrackObject {
+export function newObject(kind: TrackObjectKind, segment: number, at: number, offset: number, item = "ObstaclePillar2m"): TrackObject {
+  if (kind === "Item") return { kind, segment, at, offset, shape: "Round", length: 2, width: 2, height: 4, item };
   if (kind === "Bump") return { kind, segment, at, offset, shape: "Round", length: 10, width: 8, height: 1 };
   if (kind === "Gate") return { kind, segment, at, offset: 0, shape: "Round", length: 1, width: 1, height: DEFAULT_GATE_HEIGHT, gate: "Checkpoint" };
-  const size = kind === "Pillar" ? 2 : kind === "Hole" ? 6 : 16;
+  const size = kind === "Hole" ? 6 : 16;
   return { kind, segment, at, offset: kind === "Gap" ? 0 : offset, shape: "Round", length: size, width: kind === "Gap" ? 0 : size, height: 4 };
 }
 
@@ -823,6 +831,13 @@ function normalizeTrack(t: Track, label: string): Track {
   migrateWidths(t);
   for (const key of ["version", "name", "laps"]) delete (t as unknown as Record<string, unknown>)[key];
   t.objects = (t.objects ?? []).map((o) => ({ ...o, height: o.height ?? 4 }));
+  // Pillars were a kind of their own until items: each is the game's round pillar nearest to its width, as it exported.
+  for (const o of t.objects as (Omit<TrackObject, "kind"> & { kind: TrackObjectKind | "Pillar" })[])
+    if (o.kind === "Pillar") {
+      const size = [2, 4, 8, 16].reduce((a, b) => (Math.abs(Math.log(Math.max(0.1, o.width) / b)) < Math.abs(Math.log(Math.max(0.1, o.width) / a)) ? b : a));
+      o.kind = "Item";
+      o.item = `ObstaclePillar${size}m`;
+    }
   // (Gates from before they had three looks: `frame` was the game's flat gate, without it the ring.)
   for (const o of t.objects as (TrackObject & { frame?: boolean })[])
     if (o.kind === "Gate" && !o.look && "frame" in o) { if (o.frame) o.look = "flat"; delete o.frame; }

@@ -135,6 +135,14 @@ public static class TrackJson
         public double Height { get; set; } = 4;
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public ItemColor Color { get; set; }
+        /// <summary>Items: the game's item (see TrackObject.Item); missing on other objects.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Item { get; set; }
+        /// <summary>Items: turn and raise (see TrackObject.Turn, Raise); missing = 0.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public double Turn { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public double Raise { get; set; }
         /// <summary>Gates: which (see TrackObject.Gate).</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? Gate { get; set; }
@@ -322,6 +330,10 @@ public static class TrackJson
                 Length = Math.Max(0.1, o.Length), Width = Math.Max(0.1, o.Width),
                 // Bumps may be dips (negative height).
                 Height = o.Kind == TrackObjectKind.Bump ? Math.Clamp(o.Height, -20, 20) : Math.Max(0.1, o.Height), Color = o.Color,
+                // (A name the catalogue does not have stays: the object is then not built, and says so in the editor.)
+                Item = o.Item is { Length: > 0 and <= 80 } item ? item : "ObstaclePillar2m",
+                Turn = double.IsFinite(o.Turn) ? Math.Clamp(o.Turn, -360, 360) : 0,
+                Raise = double.IsFinite(o.Raise) ? Math.Clamp(o.Raise, -64, 256) : 0,
             });
         track.SyncSegments();
         return track;
@@ -350,6 +362,7 @@ public static class TrackJson
         {
             Kind = o.Kind, Segment = o.Segment, At = o.At, Offset = o.Offset, Shape = o.Shape, Length = o.Length, Width = o.Width, Height = o.Height, Color = o.Color,
             Gate = o.Kind == TrackObjectKind.Gate ? o.Gate : null,
+            Item = o.Kind == TrackObjectKind.Item ? o.Item : null, Turn = o.Kind == TrackObjectKind.Item ? o.Turn : 0, Raise = o.Kind == TrackObjectKind.Item ? o.Raise : 0,
             Plane = o.Plane ? null : false, CheckpointGroup = o.CheckpointGroup > 0 ? o.CheckpointGroup : null,
             Look = o.Kind == TrackObjectKind.Gate && o.Look != GateLook.Custom ? o.Look.ToString().ToLowerInvariant() : null,
         }).ToList(),
