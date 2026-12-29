@@ -414,7 +414,8 @@ public sealed class TrackMap
 /// </summary>
 /// <summary>
 /// A vanilla item of the game's Stadium collection (e.g. "SpringTreeTall"), standing at <see cref="Position"/> (meters,
-/// track coordinates; the item's base) turned by <see cref="Yaw"/> degrees about the vertical.
+/// track coordinates; the item's base) turned by <see cref="Yaw"/> degrees about the vertical. Also the items placed by
+/// hand off the roads (on game blocks): any item of the PlaceableItems catalogue, with tilt and colour.
 /// </summary>
 public sealed class VanillaItem
 {

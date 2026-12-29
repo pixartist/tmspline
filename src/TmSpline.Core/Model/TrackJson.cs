@@ -95,6 +95,13 @@ public static class TrackJson
         public string Name { get; set; } = "";
         public double[]? Position { get; set; }
         public double Yaw { get; set; }
+        /// <summary>Items placed by hand (on blocks): tilt, and the game's colour for the item (see VanillaItem).</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public double Pitch { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public double Roll { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public ItemColor Color { get; set; }
     }
 
     public sealed class BlockDto
@@ -265,7 +272,11 @@ public static class TrackJson
                 });
         foreach (var i in dto.Items ?? new())
             if (!string.IsNullOrWhiteSpace(i.Name) && i.Position is { Length: 3 } p)
-                map.Items.Add(new VanillaItem { Name = i.Name, Position = V(p), Yaw = i.Yaw });
+                map.Items.Add(new VanillaItem
+                {
+                    Name = i.Name, Position = V(p), Yaw = i.Yaw, Pitch = double.IsFinite(i.Pitch) ? i.Pitch : 0, Roll = double.IsFinite(i.Roll) ? i.Roll : 0,
+                    Color = Enum.IsDefined(i.Color) ? i.Color : ItemColor.Default,
+                });
         if (dto.Terrain is { Columns: > 1, Rows: > 1 } t && t.Heights.Length == t.Columns * t.Rows && t.Cell > 0)
             map.Terrain = new TerrainGrid
             {

@@ -148,6 +148,11 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
       editor.select(null);
       return;
     }
+    if (s?.kind === "item") {
+      editor.editItems((items) => void items.splice(s.index, 1));
+      editor.select(null);
+      return;
+    }
     if (s?.kind !== "point") return;
     editor.edit((t) => void deletePoint(t, s.index), true);
     editor.select(null);
@@ -190,7 +195,7 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
   smoothStrengthSlider(toolbar);
   separator();
   const placeTitles: Record<TrackObjectKind, string> = {
-    Item: "Click the road to put one of the game's items there, the kind chosen beside this button: pillars, turnstiles, barriers, lights ... (P)",
+    Item: "Click the road or a game block to put one of the game's items there, the kind chosen beside this button: pillars, turnstiles, barriers, lights ... (P)",
     Hole: "Click the road to cut a hole into it (H)",
     Gap: "Click the road to leave a gap there, e.g. for a jump",
     Bump: "Click the road to put a bump (hump or dip) into it",
@@ -663,6 +668,7 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
     + `:${(s?.kind === "point" || s?.kind === "handle") ? `${t.points[s.index]?.borders}:${(t.points[s.index]?.edgeAnchor ?? 0) > 0}:${t.points[s.index]?.waypoint}:${editor.map.tracks.flatMap((tr) => tr.points.map((q) => q.checkpointGroup ?? 0)).join(",")}:${profileChoice}:${Object.keys(loadProfiles()).join("/")}` : ""}`
     + `:${t.objects.length}:${obj?.kind}:${obj?.on ?? ""}:${obj?.item ?? ""}:${!!itemCatalog()}:${obj?.shape}:${obj?.look ?? ""}:${obj?.gate ?? ""}:${obj?.checkpointGroup ?? ""}:${editor.map.tracks.flatMap((tr) => tr.objects.map((q) => q.checkpointGroup ?? 0)).join(",")}:${t.closed}:${editor.map.blocks.length}:${!!editor.library}`
     + `:${scenery.mode}:${scenery.hills}:${scenery.cliffs === 0}:${scenery.forest === "none"}:${!!editor.map.terrain}:${paint.brush}:${editor.map.environment ?? ""}`
+    + `:${s?.kind === "item" ? `${editor.map.items?.[s.index]?.name}:${editor.map.items?.length}` : ""}`
     + `:${s?.kind === "block" ? !!editor.map.blocks[s.index]?.free : ""}:${s?.kind === "blocks" || s?.kind === "points" ? `${s.kind}${s.indices.join(",")}` : ""}`
     + `:pins${editor.pinMode}:${editor.pins.map((p) => p.n).join(",")}`;
   if (key === lastInspectorKey) {
@@ -1093,6 +1099,56 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
     hint(root, "Drag one of them to move them all (by whole cells as long as a grid block is among them). PgUp / PgDn "
       + "or Ctrl+wheel raise or lower them all, Del removes them. Shift+click a block to add or remove it, drag a rectangle "
       + "to select (Shift: add, Ctrl: remove).");
+  } else if (s?.kind === "item" && editor.map.items?.[s.index]) {
+    // An item placed off the roads (on a game block): one of the map's items.
+    const it = () => editor.map.items![s.index];
+    const set = (key: string, fn: (item: NonNullable<TrackMap["items"]>[number]) => void) =>
+      editor.editItems((items) => fn(items[s.index]), `item${key}:${s.index}`);
+    const catalog = itemCatalog();
+    const entry = catalog?.byName.get(it().name);
+    section(entry?.family.label ?? "Item");
+    const become = (name: string) => {
+      editor.editItems((items) => (items[s.index].name = name));
+      editor.placeItem = { name, color: it().color };
+      const family = itemFamily(name);
+      if (family) lastItemOf.set(family.key, name);
+      editor.onChange();
+    };
+    if (catalog) {
+      const kind = createItemMenu("The kind of item this is", (family) => become(lastItemOf.get(family.key) ?? family.items[0].name));
+      kind.setCatalog(catalog);
+      kind.show(entry?.family.key ?? "", `Unknown: ${it().name}`);
+      row(root, "Kind").appendChild(kind.element);
+    }
+    if (entry) {
+      const { family, item } = entry;
+      family.axes.forEach((axis, i) => {
+        if (axis.values.length < 2) return;
+        const values = axisValues(family, item, i);
+        selectField(root, axis.label, values.map((v) => v.value), () => item.options[i], (v) => become(withOption(family, item, i, v).name),
+          values.length < 2, Object.fromEntries(values.map((v) => [v.value, v.label])));
+      });
+    }
+    selectField(root, entry && hasColorVariants(entry.family) ? "Game color" : "Color", ITEM_COLORS, () => it().color ?? "Default", (v) => {
+      editor.editItems((items) => {
+        if (v === "Default") delete items[s.index].color;
+        else items[s.index].color = v as ItemColor;
+      });
+      editor.placeItem = { name: it().name, color: it().color };
+    });
+    (["X", "Y", "Z"] as const).forEach((axis, i) =>
+      numberField(root, `${axis} m`, () => it().position[i], (v) => set(axis, (x) => {
+        const p = [...x.position] as [number, number, number];
+        p[i] = v;
+        x.position = p;
+      }), 0.5));
+    rangeField(root, "Yaw °", -180, 180, 1, () => it().yaw, (v) => set("Yaw", (x) => (x.yaw = wrapBank(v))), 360);
+    rangeField(root, "Pitch °", -90, 90, 1, () => it().pitch ?? 0, (v) => set("Pitch", (x) => { if (v) x.pitch = Math.max(-90, Math.min(90, v)); else delete x.pitch; }), 90);
+    rangeField(root, "Roll °", -180, 180, 1, () => it().roll ?? 0, (v) => set("Roll", (x) => { if (v) x.roll = wrapBank(v); else delete x.roll; }), 360);
+    buttonRow(root, [{ label: "Delete", onClick: removePoint }]);
+    hint(root, `This item stands on its own, not on a road: it exports as the game's own item${entry ? ` (${entry.item.name})` : ""} at this place. `
+      + "Drag its marker to move it over the game blocks (with Snap on it goes by the item's own grid). It stays where it is when the block "
+      + "under it is moved or deleted. To attach another item to it, choose that item and point at this one.");
   } else if (s?.kind === "object" && obj) {
     const o = () => editor.track.objects[s.index];
     const set = (key: string, fn: (object: Track["objects"][number]) => void) =>

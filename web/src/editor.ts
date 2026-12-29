@@ -8,13 +8,13 @@ import { buildPreview, buildTerrain, dabTerrain, loadItemShape, type ItemPlaceme
 import { BlockLayer, blockMatrix, blockSize, freeRotation, GHOST_OPACITY, GROUND_ADAPTER_FLAG, occupiedCells, pillarColumns, SHADOW_Y, VanillaLibrary } from "./vanilla";
 import { generateScenery, landPieces, roadColumns, roadFootprint, type SceneryLandOptions } from "./scenery";
 import { ItemLayer } from "./items";
-import { DEFAULT_ITEM, itemCatalog, itemLabel, type CatalogItem, type ItemFamily } from "./placeables";
+import { DEFAULT_ITEM, itemCatalog, itemLabel, loadItemCatalog, type CatalogItem, type ItemFamily } from "./placeables";
 import { attachItem } from "./attach";
 import { generateTerrain, terrainPieces, type TerrainDebug } from "./terrain";
 import { buildTerrainGrid, meshHeightAt, plantOnTerrain, terrainHeight } from "./ownTerrain";
 import {
   add, appendPoint, deletePoint, GATES, gateLook, gatePanel, bezierAt, BLOCK_CELL, BLOCK_LEVEL, closestOnSegment, MAP_HALF_EXTENT, WORLD_HALF_EXTENT, newObject, newTrack, segmentBezier, splitSegment, wrapBank, normalize, setHandle, sub, syncSegments,
-  type ItemColor, type TerrainGrid, type TerrainSurface, type Track, type TrackMap, type TrackObjectKind, type TrackPoint, type Vec3, type VanillaBlock,
+  type ItemColor, type TerrainGrid, type TerrainSurface, type Track, type TrackMap, type TrackObjectKind, type TrackPoint, type Vec3, type VanillaBlock, type VanillaItem,
 } from "./track";
 
 export type Selection =
@@ -24,6 +24,8 @@ export type Selection =
   | { kind: "handle"; index: number; which: "in" | "out" }
   | { kind: "segment"; index: number }
   | { kind: "object"; index: number }
+  /** An item placed off the roads (on a game block): its index in the map's items. */
+  | { kind: "item"; index: number }
   /** A vanilla block of the map (map-level, not part of a track). */
   | { kind: "block"; index: number }
   /** Several vanilla blocks (Shift+click, drag a rectangle): moved, raised and deleted together. Always two or more. */
@@ -40,6 +42,7 @@ type Pick =
   | { kind: "bank"; index: number }
   | { kind: "segment"; index: number; track?: number }
   | { kind: "object"; index: number }
+  | { kind: "item"; index: number }
   | { kind: "block"; index: number };
 
 /** The preview of one track, from its last build. */
@@ -460,12 +463,19 @@ export class Editor {
     track?: number;
     /** An item to attach to another one: that one's index in the track's objects, and where on it (TrackObject.pos, rot). */
     attach?: { on: number; pos: Vec3; rot: [number, number, number, number] };
+    /** An item off the roads (on a game block, or on an item that stands on one): where it goes, as a map item. */
+    map?: { position: Vec3; yaw: number; pitch: number; roll: number };
   } | null = null;
   /** Placing an item: turned by this many degrees (Q / E), and which of its magnets attaches it to another item (R). */
   private placeSpin = 0;
   private placeChoice = 0;
-  /** The item placed last while the item stays in hand (its index in the track's objects), to select when placing ends. */
-  private placedLast: number | null = null;
+  /** The item placed last while the item stays in hand (a track object or a map item), to select when placing ends. */
+  private placedLast: { kind: "object" | "item"; index: number } | null = null;
+  /** The map's own items of the catalogue (placed on blocks): their models and markers, by their index in map.items. */
+  private readonly mapItemGroup = new THREE.Group();
+  private mapItemMeshes: THREE.Mesh[] = [];
+  private mapItemMarkers: THREE.Mesh[] = [];
+  private mapItemsKey = "";
   /** While placing an item: the item where a click would put it, seen through (the game's model, else its stand-in). */
   private readonly itemGhost: THREE.Mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial());
   /** What the ghost shows (item, colour, model file); its shape is there once it is loaded. */
@@ -541,6 +551,9 @@ export class Editor {
     this.scene.add(this.ground);
     this.scene.add(this.controls);
     this.scene.add(this.objectMarkers);
+    this.scene.add(this.mapItemGroup);
+    // (Which of the map's items are the catalogue's is known once the core has given it.)
+    void loadItemCatalog().then(() => this.syncMapItems(), () => {});
     this.scene.add(this.blocks.group);
     this.scene.add(this.items.group);
     this.dropLines.raycast = () => {};
@@ -994,7 +1007,8 @@ export class Editor {
   endPlacing(): void {
     const last = this.placedLast;
     this.setPlaceMode(null);
-    if (last !== null && this.track.objects[last]?.kind === "Item") this.select({ kind: "object", index: last });
+    if (last?.kind === "object" && this.track.objects[last.index]?.kind === "Item") this.select(last);
+    else if (last?.kind === "item" && this.map.items?.[last.index]) this.select(last);
   }
 
   nextPlacedItemMagnet(step: number): boolean {
@@ -1160,6 +1174,238 @@ export class Editor {
     this.onChange();
   }
 
+  /** Edit of the map's items with undo (as editBlocks). */
+  editItems(fn: (items: VanillaItem[]) => void, mergeKey?: string): void {
+    const now = performance.now();
+    if (!mergeKey || mergeKey !== this.lastMerge.key || now - this.lastMerge.time > 1000)
+      this.onBeforeEdit(structuredClone(this.map));
+    this.lastMerge = { key: mergeKey, time: now };
+    const items = (this.map.items ??= []);
+    fn(items);
+    if (items.length === 0) delete this.map.items;
+    if (!this.isSelectionValid()) this.selection = null;
+    this.syncMapItems();
+    this.onChange();
+  }
+
+  /** Where a map item's model stands: at its position, turned as the game turns its items. */
+  private mapItemMatrix(item: VanillaItem): THREE.Matrix4 {
+    return freeRotation(item.yaw, item.pitch ?? 0, item.roll ?? 0).setPosition(...item.position);
+  }
+
+  /** A model's place as a map item's: its origin, and yaw, pitch, roll in degrees. */
+  private mapItemPlace(matrix: THREE.Matrix4): { position: Vec3; yaw: number; pitch: number; roll: number } {
+    const e = new THREE.Euler().setFromRotationMatrix(matrix, "YXZ");
+    const round = (v: number, to: number) => Math.round(v * to) / to + 0;
+    const deg = (v: number) => round((v * 180) / Math.PI, 1000);
+    const p = new THREE.Vector3().setFromMatrixPosition(matrix);
+    return { position: [round(p.x, 10000), round(p.y, 10000), round(p.z, 10000)], yaw: deg(e.y), pitch: deg(e.x), roll: deg(e.z) };
+  }
+
+  /**
+   * The map's items: the trees as stand-ins (ItemLayer), and those of the catalogue (placed by hand on blocks) as the
+   * game's model from the block library, else the core's stand-in shape, each with a marker to select and drag it by.
+   */
+  private syncMapItems(): void {
+    const catalog = itemCatalog();
+    const all = this.map.items ?? [];
+    this.items.sync(catalog ? all.filter((i) => !catalog.byName.has(i.name)) : all.filter((i) => i.scenery));
+    const placed = catalog ? all.map((item, index) => ({ item, index, entry: catalog.byName.get(item.name) })).filter((p) => p.entry) : [];
+    const lib = this.library;
+    const key = JSON.stringify([placed.map((p) => [p.index, p.item.name, p.item.position, p.item.yaw, p.item.pitch ?? 0, p.item.roll ?? 0, p.item.color ?? ""]), !!lib]);
+    if (key !== this.mapItemsKey) {
+      this.mapItemsKey = key;
+      for (const m of [...this.mapItemMeshes, ...this.mapItemMarkers]) {
+        this.mapItemGroup.remove(m);
+        if (m.userData.ownMaterial) (m.material as THREE.Material).dispose();
+      }
+      this.mapItemMeshes = [];
+      this.mapItemMarkers = [];
+      for (const { item, index, entry } of placed) {
+        const shape = entry!.item, color = item.color ?? "Default";
+        const file = lib?.itemMesh(item.name) ?? null;
+        const matrix = this.mapItemMatrix(item);
+        const model = new THREE.Mesh(new THREE.BufferGeometry(),
+          lib && file ? lib.materialsOf("", undefined, color) : new THREE.MeshStandardMaterial({ color: ITEM_TINTS[color] ?? parseInt(shape.tint, 16), roughness: 0.8 }));
+        model.userData = { mapItem: index, ownMaterial: !(lib && file) };
+        model.matrixAutoUpdate = false;
+        model.matrix.copy(matrix);
+        model.frustumCulled = false;
+        model.visible = false;
+        (lib && file ? lib.geometry(file) : this.standInGeometry(item.name)).then((geo) => {
+          if (!geo || !this.mapItemMeshes.includes(model)) return;
+          model.geometry = geo;
+          model.visible = true;
+        }).catch((err) => console.warn(err));
+        this.mapItemGroup.add(model);
+        this.mapItemMeshes.push(model);
+        // The marker floats over the top of the item's box.
+        const [x0, x1, , y1, z0, z1] = shape.box;
+        const marker = new THREE.Mesh(OBJECT_MARKER, new THREE.MeshBasicMaterial({ depthTest: false }));
+        marker.renderOrder = 10;
+        marker.userData = { kind: "item", index } satisfies Pick;
+        marker.userData.ownMaterial = true;
+        marker.position.set((x0 + x1) / 2, y1 + 1.5, (z0 + z1) / 2).applyMatrix4(matrix);
+        this.mapItemGroup.add(marker);
+        this.mapItemMarkers.push(marker);
+      }
+      this.mapItemGroup.updateMatrixWorld(true);
+    }
+    const s = this.selection;
+    for (const m of this.mapItemMarkers)
+      (m.material as THREE.MeshBasicMaterial).color.setHex(s?.kind === "item" && s.index === m.userData.index ? COLORS.selected : OBJECT_COLORS.Item);
+  }
+
+  /** An item's stand-in shape from the core (for items the block library has no model of), or null. */
+  private standInGeometry(name: string): Promise<THREE.BufferGeometry | null> {
+    let shape = this.ghostShapes.get(name);
+    if (!shape) {
+      shape = loadItemShape(name).then((s) => {
+        if (!s) return null;
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.BufferAttribute(s.positions, 3));
+        geo.setAttribute("normal", new THREE.BufferAttribute(s.normals, 3));
+        geo.setIndex(new THREE.BufferAttribute(s.indices, 1));
+        return geo;
+      });
+      this.ghostShapes.set(name, shape);
+    }
+    return shape;
+  }
+
+  /**
+   * The block surface under a ray: the place, and the way the surface faces there (towards where the ray comes from).
+   */
+  private blockSurface(ray: THREE.Ray): { point: THREE.Vector3; normal: THREE.Vector3; distance: number } | null {
+    const caster = new THREE.Raycaster(ray.origin, ray.direction, 0, 20000);
+    caster.firstHitOnly = true;
+    const hit = caster.intersectObjects(this.blocks.pickables, true)[0];
+    if (!hit?.face) return null;
+    const matrix = hit.object.matrixWorld.clone();
+    const instanced = hit.object as THREE.InstancedMesh;
+    if (instanced.isInstancedMesh && hit.instanceId !== undefined) {
+      const own = new THREE.Matrix4();
+      instanced.getMatrixAt(hit.instanceId, own);
+      matrix.multiply(own);
+    }
+    const normal = hit.face.normal.clone().transformDirection(matrix);
+    if (normal.dot(ray.direction) > 0) normal.negate();
+    return { point: hit.point, normal, distance: hit.distance };
+  }
+
+  /**
+   * Where an item stands on a surface that is no road (a game block): upright to the surface, facing north as far as
+   * the surface lets it (turned by the item's own turn and `turn` degrees, positive to the right), set down as on a road.
+   */
+  private surfaceMatrix(item: CatalogItem, point: THREE.Vector3, normal: THREE.Vector3, turn: number): THREE.Matrix4 {
+    const up = normal.clone().normalize();
+    const { along, right } = this.surfaceAxes(up);
+    const angle = (((item.turn ?? 0) + turn) * Math.PI) / 180;
+    const forward = along.multiplyScalar(Math.cos(angle)).addScaledVector(right, Math.sin(angle)).normalize();
+    const side = new THREE.Vector3().crossVectors(up, forward).normalize();
+    const origin = point.clone().addScaledVector(up, -item.ground);
+    const [minX, maxX, , , minZ, maxZ] = item.box;
+    if (item.centred) origin.addScaledVector(side, -(minX + maxX) / 2).addScaledVector(forward, -(minZ + maxZ) / 2);
+    return new THREE.Matrix4().makeBasis(side, up, forward).setPosition(origin);
+  }
+
+  /** On a surface facing `up`: north as far as it lies in the surface (east on a wall facing north or south), and its right. */
+  private surfaceAxes(up: THREE.Vector3): { along: THREE.Vector3; right: THREE.Vector3 } {
+    const along = new THREE.Vector3(0, 0, 1).addScaledVector(up, -up.z);
+    if (along.lengthSq() < 1e-6) along.set(1, 0, 0).addScaledVector(up, -up.x);
+    along.normalize();
+    return { along, right: new THREE.Vector3().crossVectors(along, up).normalize() };
+  }
+
+  /**
+   * The place on the blocks under the cursor where an item goes: with Snap on and on level ground, the nearest step
+   * of the item's own grid (the game's; else the snap step), on the block surface there.
+   */
+  private itemSpotOnBlocks(ray: THREE.Ray, item: CatalogItem): { point: THREE.Vector3; normal: THREE.Vector3; distance: number } | null {
+    const hit = this.blockSurface(ray);
+    if (!hit || this.snapStep <= 0 || hit.normal.y < 0.95) return hit;
+    const step = item.grid?.[0] || this.snapStep;
+    const x = Math.round(hit.point.x / step) * step, z = Math.round(hit.point.z / step) * step;
+    const below = this.blockSurface(new THREE.Ray(new THREE.Vector3(x, hit.point.y + 2, z), new THREE.Vector3(0, -1, 0)));
+    return below && below.distance < 6 ? { ...below, distance: hit.distance } : hit;
+  }
+
+  /** The map item (one placed on a block) whose model is under a ray, with the place on it in the item's own space. */
+  private mapItemHit(ray: THREE.Raycaster): { index: number; name: string; matrix: THREE.Matrix4; point: THREE.Vector3; hit: THREE.Vector3; normal: THREE.Vector3; distance: number } | null {
+    const r = ray.intersectObjects(this.mapItemMeshes, false).find((h) => {
+      const m = (h.object as THREE.Mesh).material;
+      return (Array.isArray(m) ? m[h.face?.materialIndex ?? 0] : m)?.visible !== false;
+    });
+    const index = r?.object.userData.mapItem as number | undefined;
+    const item = index !== undefined ? this.map.items?.[index] : undefined;
+    if (!r?.face || index === undefined || !item) return null;
+    const matrix = this.mapItemMatrix(item), inverse = matrix.clone().invert();
+    const normal = r.face.normal.clone().transformDirection(matrix);
+    if (normal.dot(ray.ray.direction) > 0) normal.negate();
+    return { index, name: item.name, matrix, point: r.point, hit: r.point.clone().applyMatrix4(inverse), normal: normal.transformDirection(inverse), distance: r.distance };
+  }
+
+  /**
+   * An item in hand over a game block, or over an item that stands on one: where a click puts it (a map item), with
+   * its ghost there. False when a road is nearer, or nothing of the kind is under the cursor.
+   */
+  private previewPlaceOnBlocks(e: PointerEvent, road: number): boolean {
+    const own = itemCatalog()?.byName.get(this.placeItem.name);
+    if (!own) return false;
+    const ray = this.rayFrom(e);
+    const onItem = this.mapItemHit(ray);
+    const onBlock = this.itemSpotOnBlocks(ray.ray, own.item);
+    const nearest = Math.min(onItem?.distance ?? Infinity, onBlock?.distance ?? Infinity);
+    if (nearest === Infinity || road <= nearest) return false;
+    let matrix: THREE.Matrix4, label: string, at: THREE.Vector3;
+    const theirs = onItem && onItem.distance <= nearest ? itemCatalog()?.byName.get(onItem.name) : undefined;
+    if (onItem && theirs) {
+      const a = attachItem(theirs.item, own.item, onItem.hit, onItem.normal, { choice: this.placeChoice, spin: this.placeSpin, surface: e.shiftKey });
+      matrix = onItem.matrix.clone().multiply(new THREE.Matrix4().compose(new THREE.Vector3(...a.pos), new THREE.Quaternion(...a.rot), new THREE.Vector3(1, 1, 1)));
+      at = onItem.point;
+      label = `Click to attach to ${itemLabel(onItem.name)}: ${itemLabel(this.placeItem.name)}`
+        + (a.magnets ? ` (Q / E turn${a.choices > 1 ? ", R other end" : ""}, Shift: on its surface)` : " (Q / E turn)");
+    } else if (onBlock) {
+      matrix = this.surfaceMatrix(own.item, onBlock.point, onBlock.normal, this.placeSpin);
+      at = onBlock.point;
+      label = `Click to place on the block: ${itemLabel(this.placeItem.name)} (Q / E turn)`;
+    } else return false;
+    this.placeTarget = { segment: 0, at: 0, offset: 0, map: this.mapItemPlace(matrix) };
+    const ready = !!this.itemGhostReady();
+    if (ready) {
+      this.itemGhost.matrix.copy(matrix);
+      this.itemGhost.matrixWorldNeedsUpdate = true;
+    }
+    this.itemGhost.visible = ready;
+    this.insertMarker.position.copy(at);
+    this.insertMarker.visible = !ready;
+    this.showLabel(e, label);
+    return true;
+  }
+
+  /** Dragging a map item by its marker: it goes where the cursor is on the blocks, keeping the way it is turned there. */
+  private dragMapItem(e: PointerEvent, index: number): void {
+    const item = this.map.items?.[index], entry = item && itemCatalog()?.byName.get(item.name);
+    if (!item || !entry) return;
+    const hit = this.itemSpotOnBlocks(this.rayFrom(e).ray, entry.item);
+    if (!hit) {
+      this.showLabel(e, "Drag it over a game block");
+      return;
+    }
+    // How far it is turned now, against the way it would face unturned on its surface.
+    const now = this.mapItemMatrix(item);
+    const up = new THREE.Vector3().setFromMatrixColumn(now, 1), forward = new THREE.Vector3().setFromMatrixColumn(now, 2);
+    const { along, right } = this.surfaceAxes(up);
+    const turn = (Math.atan2(forward.dot(right), forward.dot(along)) * 180) / Math.PI - (entry.item.turn ?? 0);
+    const place = this.mapItemPlace(this.surfaceMatrix(entry.item, hit.point, hit.normal, turn));
+    Object.assign(item, { position: place.position, yaw: place.yaw });
+    if (place.pitch) item.pitch = place.pitch; else delete item.pitch;
+    if (place.roll) item.roll = place.roll; else delete item.roll;
+    this.showLabel(e, `${itemLabel(item.name)} at ${place.position.map((v) => v.toFixed(1)).join(", ")} m`);
+    this.syncMapItems();
+    this.onChange();
+  }
+
   /** Footprint of a block in cells, turned by its direction (x, levels, z). */
   blockFootprint(b: VanillaBlock): [number, number, number] {
     const [sx, sy, sz] = blockSize(this.library, b);
@@ -1213,7 +1459,7 @@ export class Editor {
     this.blocks.sync(this.map.blocks, new Set(this.selectedBlocks()), h?.kind === "block" ? h.index : null);
     this.blocks.syncPillars([...pillars, ...this.gateBlocks()]);
     this.placeBlockAnchor();
-    this.items.sync(this.map.items);
+    this.syncMapItems();
     this.syncTerrain();
   }
 
@@ -2255,7 +2501,7 @@ export class Editor {
     this.applyKeyboardMovement((now - this.lastFrameAt) / 1000);
     this.lastFrameAt = now;
     // Keep points, handles and object markers the same size on screen, regardless of zoom.
-    for (const m of [...this.pointMeshes, ...this.handleMeshes, ...this.objectMeshes, ...this.otherPointMeshes]) {
+    for (const m of [...this.pointMeshes, ...this.handleMeshes, ...this.objectMeshes, ...this.mapItemMarkers, ...this.otherPointMeshes]) {
       const distance = this.camera.position.distanceTo(m.position);
       const hovered = this.isHovered(m.userData as Pick);
       m.scale.setScalar(Math.max(0.6, distance * SCREEN_SIZE) * (hovered ? 1.4 : 1));
@@ -2515,8 +2761,8 @@ export class Editor {
     if (handle) return handle.object.userData as Pick;
     const point = ray.intersectObjects(this.pointMeshes, false)[0];
     if (point) return point.object.userData as Pick;
-    const object = ray.intersectObjects(this.objectMeshes, false)[0];
-    if (object) return object.object.userData as Pick;
+    const object = ray.intersectObjects([...this.objectMeshes, ...this.mapItemMarkers], false)[0];
+    if (object) return { kind: object.object.userData.kind, index: object.object.userData.index } as Pick;
     if (this.bankPick && ray.intersectObject(this.bankPick, false)[0]) return this.bankPick.userData as Pick;
     const other = ray.intersectObjects(this.otherPointMeshes, false)[0];
     if (other) return other.object.userData as Pick;
@@ -2544,7 +2790,11 @@ export class Editor {
         best = { distance: r.distance, pick };
       });
       const block = this.blockHit(ray.ray);
-      if (block && (!best || block.distance < (best as { distance: number }).distance)) return { kind: "block", index: block.index };
+      const roadAt = (best as { distance: number } | null)?.distance ?? Infinity;
+      // An item on a block is picked by its model, before the block behind it.
+      const mapItem = this.mapItemHit(ray);
+      if (mapItem && mapItem.distance < roadAt && (!block || mapItem.distance < block.distance)) return { kind: "item", index: mapItem.index };
+      if (block && block.distance < roadAt) return { kind: "block", index: block.index };
       if (best) return (best as { pick: Pick }).pick;
     }
     return null;
@@ -2675,6 +2925,7 @@ export class Editor {
     }
     else if (pick.kind === "handle") this.select({ kind: "handle", index: pick.index, which: pick.which });
     else if (pick.kind === "object") this.select({ kind: "object", index: pick.index });
+    else if (pick.kind === "item") this.select({ kind: "item", index: pick.index });
 
     this.drag = {
       pick, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false,
@@ -2834,6 +3085,18 @@ export class Editor {
       const target = this.placeTarget, kind = this.placeMode;
       if (!target) return;
       const like = this.placeItem;
+      if (kind === "Item" && target.map) {
+        // Off the roads (on a game block): one of the map's items, not a track's object.
+        const at = target.map;
+        this.editItems((items) => items.push({
+          name: like.name, position: at.position, yaw: at.yaw,
+          ...(at.pitch ? { pitch: at.pitch } : {}), ...(at.roll ? { roll: at.roll } : {}),
+          ...(like.color && like.color !== "Default" ? { color: like.color } : {}),
+        }));
+        this.placeTarget = null;
+        this.placedLast = { kind: "item", index: (this.map.items?.length ?? 1) - 1 };
+        return;
+      }
       // On another track's road: that track becomes the one being edited.
       if (target.track !== undefined && target.track !== this.active) this.setActive(target.track);
       const attach = kind === "Item" ? target.attach : undefined;
@@ -2849,7 +3112,7 @@ export class Editor {
         }, true);
         // Stays in place mode: a chain of pieces is a few clicks (Esc or a right click ends it).
         this.placeTarget = null;
-        this.placedLast = this.track.objects.length - 1;
+        this.placedLast = { kind: "object", index: this.track.objects.length - 1 };
         return;
       }
       const turn = kind === "Item" ? this.placeSpin : 0;
@@ -2862,7 +3125,7 @@ export class Editor {
       if (kind === "Item") {
         // Items stay in hand, so a row of them is a few clicks (Esc or a right click ends it).
         this.placeTarget = null;
-        this.placedLast = this.track.objects.length - 1;
+        this.placedLast = { kind: "object", index: this.track.objects.length - 1 };
         return;
       }
       this.setPlaceMode(null);
@@ -2906,7 +3169,8 @@ export class Editor {
     if (e.shiftKey && (this.selection?.kind === "blocks" || this.selection?.kind === "points")) return;
     if (pick?.kind === "segment" && pick.track !== undefined) this.setActive(pick.track);
     // (An object here: an item picked by its stand-in.)
-    this.select(pick?.kind === "segment" ? { kind: "segment", index: pick.index } : pick?.kind === "object" ? { kind: "object", index: pick.index } : null);
+    this.select(pick?.kind === "segment" ? { kind: "segment", index: pick.index } : pick?.kind === "object" ? { kind: "object", index: pick.index }
+      : pick?.kind === "item" ? { kind: "item", index: pick.index } : null);
   }
 
   private marqueeElement(): HTMLDivElement {
@@ -2978,6 +3242,7 @@ export class Editor {
       return new THREE.Vector3(b.x * BLOCK_CELL, b.y * BLOCK_LEVEL, b.z * BLOCK_CELL);
     }
     if (pick.kind === "object") return this.objectMeshes[pick.index]?.position.clone() ?? new THREE.Vector3();
+    if (pick.kind === "item") return this.mapItemMarkers.find((m) => m.userData.index === pick.index)?.position.clone() ?? new THREE.Vector3();
     const p = this.track.points[pick.index];
     if (pick.kind === "handle") return new THREE.Vector3(...add(p.position, pick.which === "in" ? p.handleIn : p.handleOut));
     return new THREE.Vector3(...p.position);
@@ -2992,6 +3257,7 @@ export class Editor {
       drag.lastRay = ray.clone();
       return;
     }
+    if (drag.pick.kind === "item") return;
     if (drag.pick.kind === "block") {
       // Moves on the block's own level, by whole cells.
       drag.plane.setFromNormalAndCoplanarPoint(new THREE.Vector3(0, 1, 0), target);
@@ -3031,6 +3297,10 @@ export class Editor {
     const drag = this.drag!;
     if (drag.pick.kind === "object") {
       this.dragObject(e, drag.pick.index);
+      return;
+    }
+    if (drag.pick.kind === "item") {
+      this.dragMapItem(e, drag.pick.index);
       return;
     }
     if (drag.pick.kind === "block") {
@@ -3376,19 +3646,7 @@ export class Editor {
       };
       if (lib && file) lib.geometry(file).then((geo) => show(geo, lib.ghostMaterials(color))).catch((err) => console.warn(err));
       else {
-        let shape = this.ghostShapes.get(item.name);
-        if (!shape) {
-          shape = loadItemShape(item.name).then((s) => {
-            if (!s) return null;
-            const geo = new THREE.BufferGeometry();
-            geo.setAttribute("position", new THREE.BufferAttribute(s.positions, 3));
-            geo.setAttribute("normal", new THREE.BufferAttribute(s.normals, 3));
-            geo.setIndex(new THREE.BufferAttribute(s.indices, 1));
-            return geo;
-          });
-          this.ghostShapes.set(item.name, shape);
-        }
-        shape.then((geo) => {
+        this.standInGeometry(item.name).then((geo) => {
           if (this.ghost === ghost) this.ghostStandIn.color.set(ITEM_TINTS[color] ?? parseInt(item.tint, 16));
           show(geo, this.ghostStandIn);
         }).catch((err) => console.warn(err));
@@ -3401,7 +3659,7 @@ export class Editor {
    * The track whose road is under the cursor (the nearest; with `items` also by its items' models): the one an object
    * is placed on. The active track when no road is there.
    */
-  private trackUnder(e: PointerEvent, items: boolean): number {
+  private trackUnder(e: PointerEvent, items: boolean): { track: number; distance: number } {
     const ray = this.rayFrom(e);
     this.roadMeshes();
     let best = this.active, nearest = Infinity;
@@ -3415,7 +3673,7 @@ export class Editor {
       });
       if (hit && hit.distance < nearest) { nearest = hit.distance; best = index; }
     });
-    return best;
+    return { track: best, distance: nearest };
   }
 
   /**
@@ -3423,7 +3681,10 @@ export class Editor {
    * that track the active one).
    */
   private updatePlacePreview(e: PointerEvent): void {
-    const track = this.placeMode ? this.trackUnder(e, this.placeMode === "Item") : this.active;
+    const under = this.placeMode ? this.trackUnder(e, this.placeMode === "Item") : { track: this.active, distance: Infinity };
+    // An item goes on a game block too (or on an item standing on one), where that is nearer than any road.
+    if (this.placeMode === "Item" && this.previewPlaceOnBlocks(e, under.distance)) return;
+    const track = under.track;
     // The placing code looks at the active track's road and objects: for this look, the track under the cursor.
     const active = this.active;
     this.active = track;
@@ -3533,6 +3794,7 @@ export class Editor {
     if (!s) return true;
     if (s.kind === "segment") return s.index < this.track.segments.length;
     if (s.kind === "object") return s.index < this.track.objects.length;
+    if (s.kind === "item") return s.index < (this.map.items?.length ?? 0);
     if (s.kind === "block") return s.index < this.map.blocks.length;
     if (s.kind === "blocks") return s.indices.every((i) => i < this.map.blocks.length);
     if (s.kind === "points") return s.indices.every((i) => i < this.track.points.length);

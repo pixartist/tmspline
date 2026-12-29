@@ -358,7 +358,7 @@ public sealed partial class ExportService
             if (item.Name is not { Length: > 0 and <= 100 } || !item.Name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
                 throw new ExportRejectedException("Item names may only contain letters, digits and _");
             if (item.Position is not { Length: 3 } ip || !ip.All(double.IsFinite) || Math.Abs(ip[0]) > MaxOffset || Math.Abs(ip[2]) > MaxOffset
-                || ip[1] is < -16 or > MaxHeight || !double.IsFinite(item.Yaw))
+                || ip[1] is < -16 or > MaxHeight || !double.IsFinite(item.Yaw + item.Pitch + item.Roll))
                 throw new ExportRejectedException($"Item {item.Name} is outside the map{Where(item.Position)}");
         }
         var pointCount = parts.Sum(t => t.Points.Count);

@@ -377,6 +377,13 @@ export interface VanillaItem {
   name: string;
   position: Vec3;
   yaw: number;
+  /**
+   * Items placed by hand off the roads (on game blocks), any of the catalogue (placeables.ts): tilt in degrees (the
+   * item is turned Ry(yaw)·Rx(pitch)·Rz(roll), as the game turns its items) and the game's colour for it.
+   */
+  pitch?: number;
+  roll?: number;
+  color?: ItemColor;
   /** Placed by the scenery generator (its theme id), see VanillaBlock.scenery. */
   scenery?: string;
 }

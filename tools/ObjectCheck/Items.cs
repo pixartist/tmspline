@@ -23,6 +23,9 @@ static class Items
         var map = TrackJson.ParseMap(File.ReadAllText(path));
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         var failures = 0;
+        // The map's own items of the catalogue (placed by hand, on game blocks), as the export gets them.
+        foreach (var i in map.Items.Where(i => PlaceableItems.Find(i.Name) is not null))
+            Console.WriteLine(string.Create(inv, $"map item\t{i.Name}\t{i.Color}\t{i.Position.X:0.###} {i.Position.Y:0.###} {i.Position.Z:0.###}\typr {i.Yaw:0.##} {i.Pitch:0.##} {i.Roll:0.##}"));
         foreach (var track in map.Tracks)
         {
             track.SyncSegments();
