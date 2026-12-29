@@ -18,6 +18,10 @@ namespace TmSpline.Wasm
         [JSExport]
         public static string ItemCatalog() => PlaceableItems.Json();
 
+        /// <summary>An item's stand-in in its own space (see <see cref="PlacedItems.StandInMesh"/>).</summary>
+        [JSExport]
+        public static byte[] ItemStandIn(string name) => PlacedItems.StandInMesh(name);
+
         /// <summary>The map's own terrain as the export builds it. See <see cref="TerrainMeshBuilder.Preview"/> for the layout.</summary>
         [JSExport]
         public static byte[] BuildTerrain(string mapJson) => TerrainMeshBuilder.Preview(mapJson);

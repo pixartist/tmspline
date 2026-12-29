@@ -143,6 +143,16 @@ public static class TrackJson
         public double Turn { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public double Raise { get; set; }
+        /// <summary>Items attached to one another (see TrackObject.Id, On): the item's number, the one it is attached to,
+        /// and where it is in that item's space: pos [x, y, z] in meters, rot a quaternion [x, y, z, w].</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int Id { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int On { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public double[]? Pos { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public double[]? Rot { get; set; }
         /// <summary>Gates: which (see TrackObject.Gate).</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? Gate { get; set; }
@@ -334,6 +344,11 @@ public static class TrackJson
                 Item = o.Item is { Length: > 0 and <= 80 } item ? item : "ObstaclePillar2m",
                 Turn = double.IsFinite(o.Turn) ? Math.Clamp(o.Turn, -360, 360) : 0,
                 Raise = double.IsFinite(o.Raise) ? Math.Clamp(o.Raise, -64, 256) : 0,
+                Id = Math.Max(0, o.Id), On = o.Kind == TrackObjectKind.Item ? Math.Max(0, o.On) : 0,
+                LocalPosition = o.Pos is { Length: 3 } pos && pos.All(double.IsFinite) ? new Vec3d(Math.Clamp(pos[0], -512, 512), Math.Clamp(pos[1], -512, 512), Math.Clamp(pos[2], -512, 512)) : Vec3d.Zero,
+                LocalTurn = o.Rot is { Length: 4 } rot && rot.All(double.IsFinite) && rot.Sum(v => v * v) > 1e-9
+                    ? System.Numerics.Quaternion.Normalize(new System.Numerics.Quaternion((float)rot[0], (float)rot[1], (float)rot[2], (float)rot[3]))
+                    : System.Numerics.Quaternion.Identity,
             });
         track.SyncSegments();
         return track;
@@ -363,6 +378,8 @@ public static class TrackJson
             Kind = o.Kind, Segment = o.Segment, At = o.At, Offset = o.Offset, Shape = o.Shape, Length = o.Length, Width = o.Width, Height = o.Height, Color = o.Color,
             Gate = o.Kind == TrackObjectKind.Gate ? o.Gate : null,
             Item = o.Kind == TrackObjectKind.Item ? o.Item : null, Turn = o.Kind == TrackObjectKind.Item ? o.Turn : 0, Raise = o.Kind == TrackObjectKind.Item ? o.Raise : 0,
+            Id = o.Id, On = o.On, Pos = o.On > 0 ? A(o.LocalPosition) : null,
+            Rot = o.On > 0 ? [o.LocalTurn.X, o.LocalTurn.Y, o.LocalTurn.Z, o.LocalTurn.W] : null,
             Plane = o.Plane ? null : false, CheckpointGroup = o.CheckpointGroup > 0 ? o.CheckpointGroup : null,
             Look = o.Kind == TrackObjectKind.Gate && o.Look != GateLook.Custom ? o.Look.ToString().ToLowerInvariant() : null,
         }).ToList(),

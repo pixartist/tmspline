@@ -26,6 +26,20 @@ export interface PreviewMesh {
   segmentStarts: Float32Array;
   /** Where each of the track's objects sits (same order as Track.objects). */
   objects: ObjectPlacement[];
+  /** The game's items the export places (the stand-ins in the mesh are theirs). */
+  items: ItemPlacement[];
+}
+
+/** One of the game's items on the road: where its model stands. */
+export interface ItemPlacement {
+  /** Index in Track.objects. */
+  object: number;
+  /** The game's name of the item. */
+  name: string;
+  /** The item's origin, its +Z (along) and its +Y (up); its +X is up × along. */
+  origin: [number, number, number];
+  forward: [number, number, number];
+  up: [number, number, number];
 }
 
 export interface ObjectPlacement {
@@ -90,6 +104,27 @@ export async function loadItemCatalogJson(): Promise<string> {
     pendingText.set(id, { resolve, reject });
     worker.postMessage({ type: "items", id });
   });
+}
+
+/** An item's stand-in (its rough shape and size) in the item's own space. */
+export interface ItemShape { positions: Float32Array; normals: Float32Array; indices: Uint32Array }
+
+/** The stand-in of one of the catalogue's items as the core draws it (PlacedItems.StandInMesh), or null: no such item. */
+export async function loadItemShape(name: string): Promise<ItemShape | null> {
+  await loadCore();
+  const id = nextId++;
+  const bytes = await new Promise<Uint8Array>((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    worker.postMessage({ type: "itemShape", id, name });
+  });
+  if (bytes.byteLength < 8) return null;
+  const head = new DataView(bytes.buffer, bytes.byteOffset, 8);
+  const vertices = head.getInt32(0, true), indices = head.getInt32(4, true);
+  const body = bytes.slice(8).buffer;
+  return {
+    positions: new Float32Array(body, 0, vertices * 3), normals: new Float32Array(body, vertices * 12, vertices * 3),
+    indices: new Uint32Array(body, vertices * 24, indices),
+  };
 }
 
 export async function buildPreview(track: Track, quality: PreviewQuality = 1): Promise<PreviewMesh> {
@@ -234,5 +269,17 @@ function decode(bytes: Uint8Array): PreviewMesh {
     });
   }
 
-  return { positions, normals, uvs, surface, indices, triangleMaterial, triangleSegment, materials, trackLength, pointFrames, effects, segmentStarts, objects };
+  const itemCount = view.getInt32(o, true); o += 4;
+  const items: ItemPlacement[] = [];
+  for (let i = 0; i < itemCount; i++) {
+    const object = view.getInt32(o, true), len = view.getInt32(o + 4, true);
+    o += 8;
+    const name = decoder.decode(new Uint8Array(buffer, o, len));
+    o += len + ((4 - (len % 4)) % 4);
+    const f = new Float32Array(buffer, o, 9);
+    o += 36;
+    items.push({ object, name, origin: [f[0], f[1], f[2]], forward: [f[3], f[4], f[5]], up: [f[6], f[7], f[8]] });
+  }
+
+  return { positions, normals, uvs, surface, indices, triangleMaterial, triangleSegment, materials, trackLength, pointFrames, effects, segmentStarts, objects, items };
 }

@@ -172,6 +172,13 @@ public static class ServerApp
             app.MapGet("/api/vanilla/build", () => Results.Ok(vanillaBuilder.Status));
             app.MapPost("/api/vanilla/build", () => vanillaBuilder.Start() ? Results.Accepted("/api/vanilla/build") : Results.Ok(vanillaBuilder.Status))
                 .DisableAntiforgery();
+            // The game's items are not files of their own: the plugin gets their names here, asks the game which file each
+            // one's model is, and posts the answers (item name -> game path) for the conversion.
+            app.MapGet("/api/vanilla/items", () => Results.Ok(VanillaBuilder.ItemNames));
+            app.MapPost("/api/vanilla/items", (Dictionary<string, string> files) => Results.Ok(new { known = vanillaBuilder.SetItemFiles(files) }))
+                .DisableAntiforgery();
+            app.MapPost("/api/vanilla/item-placement", (Dictionary<string, System.Text.Json.JsonElement> placement) =>
+                Results.Ok(new { known = vanillaBuilder.SetItemPlacement(placement) })).DisableAntiforgery();
         }
 
         app.MapPost("/api/estimate", (ExportRequestDto request, ExportService service) =>

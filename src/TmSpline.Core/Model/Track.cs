@@ -352,6 +352,16 @@ public sealed class TrackObject
     public double Turn { get; set; }
     /// <summary>Items: lifted off the road along its normal, in meters (negative: sunk into it).</summary>
     public double Raise { get; set; }
+    /// <summary>Items that others are attached to: a number of its own in the track (0: none), which <see cref="On"/> names.</summary>
+    public int Id { get; set; }
+    /// <summary>
+    /// Items attached to another item: that item's <see cref="Id"/> (0: stands on the road). An attached item does not
+    /// go by segment, offset, turn and raise: it is where the other item is, moved and turned in that item's own space
+    /// (X across, Y up, Z along) by <see cref="LocalPosition"/> and <see cref="LocalTurn"/>.
+    /// </summary>
+    public int On { get; set; }
+    public Vec3d LocalPosition { get; set; }
+    public System.Numerics.Quaternion LocalTurn { get; set; } = System.Numerics.Quaternion.Identity;
     /// <summary>
     /// Gates: which. An effect or a car (a key of GateObjects), or a race gate: Start, Checkpoint, Finish, StartFinish
     /// (WaypointBuilder; until 0.7.0 those stood on the spline's points, TrackPoint.Waypoint, which is still read).

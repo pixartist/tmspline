@@ -4,11 +4,12 @@ import { TransformControls } from "three/examples/jsm/controls/TransformControls
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
-import { buildPreview, buildTerrain, dabTerrain, type ObjectPlacement, type PreviewMesh, type PreviewQuality, type TerrainChunk, type TerrainMesh } from "./core";
-import { BlockLayer, blockMatrix, blockSize, freeRotation, GROUND_ADAPTER_FLAG, occupiedCells, pillarColumns, SHADOW_Y, VanillaLibrary } from "./vanilla";
+import { buildPreview, buildTerrain, dabTerrain, loadItemShape, type ItemPlacement, type ObjectPlacement, type PreviewMesh, type PreviewQuality, type TerrainChunk, type TerrainMesh } from "./core";
+import { BlockLayer, blockMatrix, blockSize, freeRotation, GHOST_OPACITY, GROUND_ADAPTER_FLAG, occupiedCells, pillarColumns, SHADOW_Y, VanillaLibrary } from "./vanilla";
 import { generateScenery, landPieces, roadColumns, roadFootprint, type SceneryLandOptions } from "./scenery";
 import { ItemLayer } from "./items";
-import { DEFAULT_ITEM, itemLabel } from "./placeables";
+import { DEFAULT_ITEM, itemCatalog, itemLabel, type CatalogItem, type ItemFamily } from "./placeables";
+import { attachItem } from "./attach";
 import { generateTerrain, terrainPieces, type TerrainDebug } from "./terrain";
 import { buildTerrainGrid, meshHeightAt, plantOnTerrain, terrainHeight } from "./ownTerrain";
 import {
@@ -54,6 +55,8 @@ interface TrackView {
   segmentStarts: Float32Array;
   /** Where the track's objects sit. */
   placements: ObjectPlacement[];
+  /** The track's items as they are built: where each one's model stands. */
+  items: ItemPlacement[];
   arrows: THREE.Group;
   length: number;
   triangles: number;
@@ -63,7 +66,7 @@ interface TrackView {
 
 const emptyView = (): TrackView => ({
   road: null, roadSegments: new Int32Array(), segmentIndices: new Map(), pointFrames: new Float32Array(), frameBanks: [],
-  surfaceCoords: new Float32Array(), segmentStarts: new Float32Array(), placements: [], arrows: new THREE.Group(),
+  surfaceCoords: new Float32Array(), segmentStarts: new Float32Array(), placements: [], items: [], arrows: new THREE.Group(),
   length: 0, triangles: 0, quality: null,
 });
 
@@ -135,6 +138,9 @@ const OBJECT_COLORS: Record<TrackObjectKind, number> = { Item: 0xd8dce4, Hole: 0
  */
 const GATE_MIDDLE = 16;
 const OBJECT_BLOCKED = 0xff2020;
+
+/** For the stand-ins of items drawn as the game's model: not drawn, but still hit by the pointer. */
+const UNSEEN_MATERIAL = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
 
 const GATE_COLORS: Record<string, number> = {
   Start: 0x20d040, Checkpoint: 0x2080ff, Finish: 0xe02020, StartFinish: 0xf0c020,
@@ -448,7 +454,26 @@ export class Editor {
   private readonly roadMaterials = new Map<string, THREE.Material>();
   private readonly insertMarker: THREE.Mesh;
   private insertTarget: { segment: number; at: number } | null = null;
-  private placeTarget: { segment: number; at: number; offset: number } | null = null;
+  private placeTarget: {
+    segment: number; at: number; offset: number;
+    /** The track it is on (the one under the cursor, which the click makes the active one). */
+    track?: number;
+    /** An item to attach to another one: that one's index in the track's objects, and where on it (TrackObject.pos, rot). */
+    attach?: { on: number; pos: Vec3; rot: [number, number, number, number] };
+  } | null = null;
+  /** Placing an item: turned by this many degrees (Q / E), and which of its magnets attaches it to another item (R). */
+  private placeSpin = 0;
+  private placeChoice = 0;
+  /** The item placed last while the item stays in hand (its index in the track's objects), to select when placing ends. */
+  private placedLast: number | null = null;
+  /** While placing an item: the item where a click would put it, seen through (the game's model, else its stand-in). */
+  private readonly itemGhost: THREE.Mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial());
+  /** What the ghost shows (item, colour, model file); its shape is there once it is loaded. */
+  private ghost: { key: string; ready: boolean } = { key: "", ready: false };
+  private readonly ghostStandIn = new THREE.MeshStandardMaterial({ transparent: true, opacity: GHOST_OPACITY, roughness: 0.8, side: THREE.DoubleSide });
+  private readonly ghostShapes = new Map<string, Promise<THREE.BufferGeometry | null>>();
+  /** The road's half width along it, read off the driving surface's vertices (of: the surface it was read from). */
+  private halfWidths: { of: Float32Array; distance: Float32Array; half: Float32Array } | null = null;
   private objectMeshes: THREE.Mesh[] = [];
   /** Points of the other tracks: dimmer, clicking one makes its track active. */
   private otherPointMeshes: THREE.Mesh[] = [];
@@ -530,8 +555,10 @@ export class Editor {
       // The roads' materials change with the library's textures.
       this.roadMaterials.clear();
       for (const v of this.views.values())
-        if (v.road) v.road.material = (v.road.userData.materials as string[]).map((n) => this.roadMaterial(n));
+        if (v.road) v.road.material = [...(v.road.userData.materials as string[]).map((n) => this.roadMaterial(n)), UNSEEN_MATERIAL];
       this.syncBlocks();
+      // The items' models come with the library: the roads are built again with them.
+      if (lib) this.requestRebuild(this.map.tracks);
       this.onChange();
     });
 
@@ -540,6 +567,12 @@ export class Editor {
     this.insertMarker.renderOrder = 11;
     this.insertMarker.visible = false;
     this.scene.add(this.insertMarker);
+    this.itemGhost.matrixAutoUpdate = false;
+    this.itemGhost.frustumCulled = false;
+    this.itemGhost.visible = false;
+    this.itemGhost.raycast = () => {};
+    this.itemGhost.renderOrder = 10;
+    this.scene.add(this.itemGhost);
     this.pinGroup.renderOrder = 20;
     this.scene.add(this.pinGroup);
 
@@ -891,19 +924,27 @@ export class Editor {
     this.insertMode = enabled;
     this.insertTarget = null;
     this.insertMarker.visible = false;
+    this.itemGhost.visible = false;
     this.renderer.domElement.style.cursor = enabled ? "crosshair" : "";
     if (!enabled) this.label.hidden = true;
     this.onChange();
   }
 
-  /** Place mode: the next click on the road places an object of this kind (null, Esc or the same kind again cancels). */
+  /**
+   * Place mode: the next click on the road places an object of this kind (null, Esc or the same kind again cancels).
+   * An item stays in hand after the click, for the next one; the other kinds are placed once.
+   */
   setPlaceMode(kind: TrackObjectKind | null): void {
     if (kind) this.pinMode = false;
     if (kind) this.setInsertMode(false);
     if (kind) this.setBlockPlaceMode(null);
     this.placeMode = kind;
     this.placeTarget = null;
+    this.placeSpin = 0;
+    this.placeChoice = 0;
+    this.placedLast = null;
     this.insertMarker.visible = false;
+    this.itemGhost.visible = false;
     this.renderer.domElement.style.cursor = kind ? "crosshair" : "";
     if (!kind) this.label.hidden = true;
     this.onChange();
@@ -921,6 +962,7 @@ export class Editor {
       this.insertMode = false;
       this.insertTarget = null;
       this.insertMarker.visible = false;
+      this.itemGhost.visible = false;
     }
     // Keeps direction, level and grid/free of the last block mode (or takes them from `like`).
     if (this.blockPlace) this.lastBlockPlace = this.blockPlace;
@@ -935,6 +977,31 @@ export class Editor {
     this.renderer.domElement.style.cursor = name ? "crosshair" : "";
     if (!name) this.label.hidden = true;
     this.onChange();
+  }
+
+  /**
+   * While an item is being placed: Q / E turn it (a quarter, or by `fine` steps of 15°), R takes the next of its magnets
+   * to attach it to another item by. False when no item is being placed.
+   */
+  turnPlacedItem(step: number, fine: boolean): boolean {
+    if (this.placeMode !== "Item") return false;
+    this.placeSpin = wrapBank(this.placeSpin + step * (fine ? 15 : 90));
+    if (this.lastPointer) this.updatePlacePreview(this.lastPointer);
+    return true;
+  }
+
+  /** Esc or a right click while placing: puts the item in hand away, and selects the one placed last (to adjust it). */
+  endPlacing(): void {
+    const last = this.placedLast;
+    this.setPlaceMode(null);
+    if (last !== null && this.track.objects[last]?.kind === "Item") this.select({ kind: "object", index: last });
+  }
+
+  nextPlacedItemMagnet(step: number): boolean {
+    if (this.placeMode !== "Item") return false;
+    this.placeChoice += step;
+    if (this.lastPointer) this.updatePlacePreview(this.lastPointer);
+    return true;
   }
 
   /** R: turns the selected block (or the one being placed) a quarter clockwise; Shift+R the other way. */
@@ -2459,11 +2526,18 @@ export class Editor {
       this.roadMeshes();
       this.map.tracks.forEach((t, track) => {
         const v = this.views.get(t);
-        const r = v?.road ? ray.intersectObject(v.road, false)[0] : undefined;
+        const onRoad = v?.road ? ray.intersectObject(v.road, false)[0] : undefined;
+        // Items drawn as the game's model are picked by it (by what of it is drawn: not its collision or trigger shapes).
+        const models = v?.road?.children.filter((c) => c.userData.object !== undefined) ?? [];
+        const onModel = ray.intersectObjects(models, false).find((h) => {
+          const m = (h.object as THREE.Mesh).material;
+          return (Array.isArray(m) ? m[h.face?.materialIndex ?? 0] : m)?.visible !== false;
+        });
+        const r = onModel && (!onRoad || onModel.distance < onRoad.distance) ? onModel : onRoad;
         if (r?.faceIndex == null || (best && best.distance <= r.distance)) return;
-        // An item's stand-in carries its object (-1 - index, see PlacedItems.Preview): it picks the item on the
+        // An item carries its object (its stand-in as -1 - index, see PlacedItems.Preview): it picks the item on the
         // active track, on another track the segment the item stands on.
-        const tag = v!.roadSegments[r.faceIndex];
+        const tag = r === onModel ? -1 - (r.object.userData.object as number) : v!.roadSegments[r.faceIndex];
         const pick: Pick = tag >= 0 ? { kind: "segment", index: tag }
           : track === this.active ? { kind: "object", index: -1 - tag } : { kind: "segment", index: t.objects[-1 - tag]?.segment ?? 0 };
         if (track !== this.active && pick.kind === "segment") pick.track = track;
@@ -2701,6 +2775,7 @@ export class Editor {
       this.rightClickStart = null;
       if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) <= DRAG_THRESHOLD_PX) {
         if (this.blockPlace) this.setBlockPlaceMode(null);
+        else if (this.placeMode) this.endPlacing();
         else if (this.selectedBlocks().length > 0) this.select(null);
       }
       return;
@@ -2759,11 +2834,37 @@ export class Editor {
       const target = this.placeTarget, kind = this.placeMode;
       if (!target) return;
       const like = this.placeItem;
+      // On another track's road: that track becomes the one being edited.
+      if (target.track !== undefined && target.track !== this.active) this.setActive(target.track);
+      const attach = kind === "Item" ? target.attach : undefined;
+      if (attach) {
+        this.edit((t) => {
+          const parent = t.objects[attach.on];
+          if (!parent) return;
+          parent.id ??= 1 + Math.max(0, ...t.objects.map((x) => x.id ?? 0));
+          const o = newObject("Item", parent.segment, parent.at, 0, like.name);
+          if (like.color && like.color !== "Default") o.color = like.color;
+          Object.assign(o, { on: parent.id, pos: attach.pos, rot: attach.rot });
+          t.objects.push(o);
+        }, true);
+        // Stays in place mode: a chain of pieces is a few clicks (Esc or a right click ends it).
+        this.placeTarget = null;
+        this.placedLast = this.track.objects.length - 1;
+        return;
+      }
+      const turn = kind === "Item" ? this.placeSpin : 0;
       this.edit((t) => {
         const o = newObject(kind, target.segment, target.at, target.offset, like.name);
         if (kind === "Item" && like.color && like.color !== "Default") o.color = like.color;
+        if (turn) o.turn = turn;
         t.objects.push(o);
       }, true);
+      if (kind === "Item") {
+        // Items stay in hand, so a row of them is a few clicks (Esc or a right click ends it).
+        this.placeTarget = null;
+        this.placedLast = this.track.objects.length - 1;
+        return;
+      }
       this.setPlaceMode(null);
       this.select({ kind: "object", index: this.track.objects.length - 1 });
       return;
@@ -3099,6 +3200,10 @@ export class Editor {
     const last = drag.lastRay;
     drag.lastRay = ray;
     if (!o || !at || !last || this.segmentStarts.length < 2) return;
+    if (o.on) {
+      this.showLabel(e, "Attached to another item: it moves with that one");
+      return;
+    }
     const point = new THREE.Vector3(...at.position);
     const normal = new THREE.Vector3(...at.normal).normalize();
     const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, point);
@@ -3136,8 +3241,11 @@ export class Editor {
     return { segment, at: span > 0 ? clamp((d - starts[segment]) / span, 0, 1) : 0 };
   }
 
-  /** Where the cursor hits the driving surface, in (distance, across); null off the surface (borders, underside, holes). */
-  private surfaceHit(e: PointerEvent): { distance: number; across: number; point: THREE.Vector3 } | null {
+  /**
+   * Where the cursor hits the driving surface, in (distance, across); null off the surface (borders, underside, holes).
+   * along and right: the directions on the surface there in which the distance and across grow.
+   */
+  private surfaceHit(e: PointerEvent): { distance: number; across: number; point: THREE.Vector3; along: THREE.Vector3; right: THREE.Vector3 } | null {
     if (!this.road || this.segmentStarts.length < 2) return null;
     this.roadMeshes();
     const hit = this.rayFrom(e).intersectObject(this.road, false)[0];
@@ -3151,21 +3259,213 @@ export class Editor {
     const distance = w.x * sc[a * 2] + w.y * sc[b * 2] + w.z * sc[c * 2];
     const across = w.x * sc[a * 2 + 1] + w.y * sc[b * 2 + 1] + w.z * sc[c * 2 + 1];
     if (!Number.isFinite(distance) || !Number.isFinite(across)) return null;
-    return { distance, across, point: hit.point };
+    // The gradient of a value given at the corners, in the triangle's plane.
+    const pa = corner(a), e1 = corner(b).sub(pa), e2 = corner(c).sub(pa), n = new THREE.Vector3().crossVectors(e1, e2);
+    const grows = (k: number) => new THREE.Vector3().crossVectors(e2, n).multiplyScalar(sc[b * 2 + k] - sc[a * 2 + k])
+      .add(new THREE.Vector3().crossVectors(n, e1).multiplyScalar(sc[c * 2 + k] - sc[a * 2 + k])).normalize();
+    return { distance, across, point: hit.point, along: grows(0), right: grows(1) };
   }
 
+  /** Half the road's width at a distance along it: the widest the driving surface's vertices are near there. */
+  private roadHalfWidth(distance: number): number {
+    const sc = this.surfaceCoords;
+    if (this.halfWidths?.of !== sc) {
+      const widest = new Map<number, number>();
+      for (let i = 0; i + 1 < sc.length; i += 2) {
+        const d = sc[i], s = Math.abs(sc[i + 1]);
+        if (Number.isFinite(d) && Number.isFinite(s) && s > (widest.get(d) ?? -1)) widest.set(d, s);
+      }
+      const distances = Float32Array.from(widest.keys()).sort();
+      this.halfWidths = { of: sc, distance: distances, half: distances.map((d) => widest.get(d)!) };
+    }
+    const { distance: ds, half } = this.halfWidths;
+    if (ds.length === 0) return 0;
+    let lo = 0, hi = ds.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (ds[mid] < distance) lo = mid + 1; else hi = mid;
+    }
+    // Rows of vertices that do not reach the edges (round a hole, say) are narrower: the widest of those nearby counts.
+    const NEAR = 4;
+    let widest = half[lo];
+    for (let i = lo; i < ds.length && ds[i] <= distance + NEAR; i++) widest = Math.max(widest, half[i]);
+    for (let i = lo - 1; i >= 0 && ds[i] >= distance - NEAR; i--) widest = Math.max(widest, half[i]);
+    return widest;
+  }
+
+  /**
+   * The ghost of the item to place, where a click at this spot of the driving surface puts it: by the core's rule for
+   * placed items (PlacedItems.All), from the surface under the cursor. False while there is nothing to show yet.
+   */
+  private showItemGhost(hit: { distance: number; across: number; point: THREE.Vector3; along: THREE.Vector3; right: THREE.Vector3 }): boolean {
+    const entry = this.itemGhostReady();
+    if (!entry) return false;
+    const { item, family } = entry;
+    const { along, right } = hit;
+    const up = new THREE.Vector3().crossVectors(right, along).normalize();
+    const turn = (((item.turn ?? 0) + this.placeSpin) * Math.PI) / 180;
+    const forward = along.clone().multiplyScalar(Math.cos(turn)).addScaledVector(right, Math.sin(turn)).normalize();
+    const [minX, maxX, , , minZ, maxZ] = item.box;
+    let across = hit.across;
+    if (family.onRoad) {
+      // Obstacles stay inside the driving surface.
+      const half = this.roadHalfWidth(hit.distance);
+      const x = item.centred ? (maxX - minX) / 2 : Math.max(Math.abs(minX), Math.abs(maxX));
+      const z = item.centred ? (maxZ - minZ) / 2 : Math.max(Math.abs(minZ), Math.abs(maxZ));
+      const own = Math.min(item.round ? x : Math.abs(Math.cos(turn)) * x + Math.abs(Math.sin(turn)) * z, half);
+      across = clamp(across, -half + own, half - own);
+    }
+    const side = new THREE.Vector3().crossVectors(up, forward).normalize();
+    const origin = hit.point.clone().addScaledVector(right, across - hit.across).addScaledVector(up, -item.ground);
+    if (item.centred) origin.addScaledVector(side, -(minX + maxX) / 2).addScaledVector(forward, -(minZ + maxZ) / 2);
+    this.itemGhost.matrix.makeBasis(side, up, forward).setPosition(origin);
+    this.itemGhost.matrixWorldNeedsUpdate = true;
+    this.itemGhost.visible = true;
+    return true;
+  }
+
+  /**
+   * The placed item under the cursor (of the active track): which object it is, where its model stands, and the place
+   * on it under the cursor with the way its surface faces there, in the item's own space. Null when the road or nothing
+   * is nearer.
+   */
+  private itemHit(e: PointerEvent): { object: number; name: string; matrix: THREE.Matrix4; point: THREE.Vector3; hit: THREE.Vector3; normal: THREE.Vector3 } | null {
+    const road = this.road;
+    if (!road) return null;
+    this.roadMeshes();
+    const ray = this.rayFrom(e);
+    const onRoad = ray.intersectObject(road, false)[0];
+    const models = road.children.filter((c) => c.userData.object !== undefined);
+    const onModel = ray.intersectObjects(models, false).find((h) => {
+      const m = (h.object as THREE.Mesh).material;
+      return (Array.isArray(m) ? m[h.face?.materialIndex ?? 0] : m)?.visible !== false;
+    });
+    const r = onModel && (!onRoad || onModel.distance < onRoad.distance) ? onModel : onRoad;
+    if (!r?.face || r.faceIndex == null) return null;
+    // (An item without a model is hit by its stand-in in the road's mesh, which carries -1 - its object.)
+    const object = r === onModel ? (r.object.userData.object as number) : -1 - this.roadSegments[r.faceIndex];
+    const placed = object >= 0 ? this.view.items.find((i) => i.object === object) : undefined;
+    if (!placed) return null;
+    const up = new THREE.Vector3(...placed.up), forward = new THREE.Vector3(...placed.forward);
+    const matrix = new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(up, forward).normalize(), up, forward).setPosition(...placed.origin);
+    const inverse = matrix.clone().invert();
+    const normal = r === onModel ? r.face.normal.clone().transformDirection(r.object.matrixWorld) : r.face.normal.clone();
+    if (normal.dot(ray.ray.direction) > 0) normal.negate();
+    return { object, name: placed.name, matrix, point: r.point, hit: r.point.clone().applyMatrix4(inverse), normal: normal.transformDirection(inverse) };
+  }
+
+  /**
+   * The item to place and its kind once its ghost is there to show (the game's model from the block library, else the
+   * core's stand-in shape); null until then.
+   */
+  private itemGhostReady(): { item: CatalogItem; family: ItemFamily } | null {
+    const entry = itemCatalog()?.byName.get(this.placeItem.name);
+    if (!entry) return null;
+    const { item } = entry;
+    const color = this.placeItem.color ?? "Default";
+    const lib = this.library, file = lib?.itemMesh(item.name) ?? null;
+    const key = `${item.name}|${color}|${file ?? ""}`;
+    if (this.ghost.key !== key) {
+      const ghost = (this.ghost = { key, ready: false as boolean });
+      const show = (geometry: THREE.BufferGeometry | null, material: THREE.Material | THREE.Material[]) => {
+        if (this.ghost !== ghost || !geometry) return;
+        this.itemGhost.geometry = geometry;
+        this.itemGhost.material = material;
+        ghost.ready = true;
+        if (this.placeMode === "Item" && this.lastPointer) this.updatePlacePreview(this.lastPointer);
+      };
+      if (lib && file) lib.geometry(file).then((geo) => show(geo, lib.ghostMaterials(color))).catch((err) => console.warn(err));
+      else {
+        let shape = this.ghostShapes.get(item.name);
+        if (!shape) {
+          shape = loadItemShape(item.name).then((s) => {
+            if (!s) return null;
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute("position", new THREE.BufferAttribute(s.positions, 3));
+            geo.setAttribute("normal", new THREE.BufferAttribute(s.normals, 3));
+            geo.setIndex(new THREE.BufferAttribute(s.indices, 1));
+            return geo;
+          });
+          this.ghostShapes.set(item.name, shape);
+        }
+        shape.then((geo) => {
+          if (this.ghost === ghost) this.ghostStandIn.color.set(ITEM_TINTS[color] ?? parseInt(item.tint, 16));
+          show(geo, this.ghostStandIn);
+        }).catch((err) => console.warn(err));
+      }
+    }
+    return this.ghost.ready ? entry : null;
+  }
+
+  /**
+   * The track whose road is under the cursor (the nearest; with `items` also by its items' models): the one an object
+   * is placed on. The active track when no road is there.
+   */
+  private trackUnder(e: PointerEvent, items: boolean): number {
+    const ray = this.rayFrom(e);
+    this.roadMeshes();
+    let best = this.active, nearest = Infinity;
+    this.map.tracks.forEach((t, index) => {
+      const road = this.views.get(t)?.road;
+      if (!road) return;
+      const models = items ? road.children.filter((c) => c.userData.object !== undefined) : [];
+      const hit = ray.intersectObjects([road, ...models], false).find((h) => {
+        const m = (h.object as THREE.Mesh).material;
+        return h.object === road || (Array.isArray(m) ? m[h.face?.materialIndex ?? 0] : m)?.visible !== false;
+      });
+      if (hit && hit.distance < nearest) { nearest = hit.distance; best = index; }
+    });
+    return best;
+  }
+
+  /**
+   * Where a click places the object in hand: on the road under the cursor, of whichever track that is (the click makes
+   * that track the active one).
+   */
   private updatePlacePreview(e: PointerEvent): void {
+    const track = this.placeMode ? this.trackUnder(e, this.placeMode === "Item") : this.active;
+    // The placing code looks at the active track's road and objects: for this look, the track under the cursor.
+    const active = this.active;
+    this.active = track;
+    try { this.previewPlaceOnActive(e); } finally { this.active = active; }
+    if (this.placeTarget) this.placeTarget.track = track;
+  }
+
+  private previewPlaceOnActive(e: PointerEvent): void {
+    // An item over an item that is placed: it attaches to that one (by the magnets the game gives the two, else set on
+    // its surface; Shift: on the surface in any case).
+    const onItem = this.placeMode === "Item" ? this.itemHit(e) : null;
+    const catalog = itemCatalog();
+    const theirs = onItem && catalog?.byName.get(onItem.name), own = catalog?.byName.get(this.placeItem.name);
+    if (onItem && theirs && own) {
+      const o = this.track.objects[onItem.object];
+      const a = attachItem(theirs.item, own.item, onItem.hit, onItem.normal, { choice: this.placeChoice, spin: this.placeSpin, surface: e.shiftKey });
+      this.placeTarget = { segment: o.segment, at: o.at, offset: 0, attach: { on: onItem.object, pos: a.pos, rot: a.rot } };
+      const ready = !!this.itemGhostReady();
+      if (ready) {
+        this.itemGhost.matrix.copy(onItem.matrix).multiply(new THREE.Matrix4().compose(new THREE.Vector3(...a.pos), new THREE.Quaternion(...a.rot), new THREE.Vector3(1, 1, 1)));
+        this.itemGhost.matrixWorldNeedsUpdate = true;
+      }
+      this.itemGhost.visible = ready;
+      this.insertMarker.position.copy(onItem.point);
+      this.insertMarker.visible = !ready;
+      this.showLabel(e, `Click to attach to ${itemLabel(onItem.name)}: ${itemLabel(this.placeItem.name)}`
+        + (a.magnets ? ` (Q / E turn${a.choices > 1 ? ", R other end" : ""}, Shift: on its surface)` : " (Q / E turn)"));
+      return;
+    }
     const hit = this.surfaceHit(e);
     if (!hit || !this.placeMode) {
       this.placeTarget = null;
       this.insertMarker.visible = false;
+      this.itemGhost.visible = false;
       this.label.hidden = true;
       return;
     }
     const { segment, at } = this.segmentAt(hit.distance);
     this.placeTarget = { segment, at, offset: hit.across };
     this.insertMarker.position.copy(hit.point);
-    this.insertMarker.visible = true;
+    // Items show as a ghost of themselves; the marker stands in until the ghost's shape is there.
+    this.insertMarker.visible = !(this.placeMode === "Item" && this.showItemGhost(hit));
     this.showLabel(e, this.placeMode === "Item" ? `Click to place: ${itemLabel(this.placeItem.name)}` : `Click to place a ${this.placeMode.toLowerCase()}`);
   }
 
@@ -3295,9 +3595,19 @@ export class Editor {
   }
 
   private setRoad(track: Track, mesh: PreviewMesh, banks: number[], quality: PreviewQuality): void {
+    // Items the block library has the game's model of are drawn as that model, and picked by it: their stand-ins are
+    // last in the mesh and outside what is drawn and hit.
+    const lib = this.library;
+    const modelled = new Map<number, string>();
+    for (const item of mesh.items) {
+      const file = lib?.itemMesh(item.name);
+      if (file) modelled.set(item.object, file);
+    }
+    const unseen = mesh.materials.length;
+    const groupOf = (t: number) => (mesh.triangleSegment[t] < 0 && modelled.has(-1 - mesh.triangleSegment[t]) ? unseen : mesh.triangleMaterial[t]);
     // Sort triangles by material so each material is one draw group.
     const triCount = mesh.indices.length / 3;
-    const order = Array.from({ length: triCount }, (_, i) => i).sort((a, b) => mesh.triangleMaterial[a] - mesh.triangleMaterial[b]);
+    const order = Array.from({ length: triCount }, (_, i) => i).sort((a, b) => groupOf(a) - groupOf(b));
     const indices = new Uint32Array(mesh.indices.length);
     const segments = new Int32Array(triCount);
     order.forEach((src, dst) => {
@@ -3316,11 +3626,12 @@ export class Editor {
 
     const materials: THREE.Material[] = [];
     let start = 0;
-    for (let m = 0; m < mesh.materials.length; m++) {
+    for (let m = 0; m <= unseen; m++) {
       let count = 0;
-      while (start + count < triCount && mesh.triangleMaterial[order[start + count]] === m) count++;
+      while (start + count < triCount && groupOf(order[start + count]) === m) count++;
       geo.addGroup(start * 3, count * 3, m);
-      materials.push(this.roadMaterial(mesh.materials[m]));
+      materials.push(m === unseen ? UNSEEN_MATERIAL : this.roadMaterial(mesh.materials[m]));
+      if (m === unseen && count > 0) geo.setDrawRange(0, start * 3);
       start += count;
     }
     geo.computeBoundingSphere();
@@ -3335,6 +3646,7 @@ export class Editor {
     this.wireOf(v.road);
     v.road.userData.materials = mesh.materials;
     this.scene.add(v.road);
+    if (lib) this.addItemModels(v.road, track, mesh.items, modelled, lib);
     v.roadSegments = segments;
     v.segmentIndices = groupBySegment(indices, segments);
     v.pointFrames = mesh.pointFrames;
@@ -3344,6 +3656,7 @@ export class Editor {
     v.surfaceCoords = mesh.surface;
     v.segmentStarts = mesh.segmentStarts;
     v.placements = mesh.objects;
+    v.items = mesh.items;
     // (The gates stand where their objects now are.)
     if (track.objects.some((o) => o.kind === "Gate")) this.blocks.syncPillars([...this.columns(), ...this.gateBlocks()]);
     v.quality = quality;
@@ -3355,6 +3668,29 @@ export class Editor {
     this.showSegmentOverlay(this.hoverOverlay, hover?.kind === "segment" ? hover.index : null, hover ? this.trackOf(hover) : this.active);
     this.updateSelectOverlay();
     this.onChange();
+  }
+
+  /**
+   * The game's own models of the track's items (from the block library), where the export places them and in the
+   * object's colour. They hang on the road's mesh and go with it; picking goes by the unseen stand-ins.
+   */
+  private addItemModels(road: THREE.Mesh, track: Track, items: ItemPlacement[], modelled: Map<number, string>, lib: VanillaLibrary): void {
+    for (const item of items) {
+      const file = modelled.get(item.object);
+      if (!file) continue;
+      const up = new THREE.Vector3(...item.up), forward = new THREE.Vector3(...item.forward);
+      const matrix = new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(up, forward).normalize(), up, forward).setPosition(...item.origin);
+      const color = track.objects[item.object]?.color ?? "Default";
+      lib.geometry(file).then((geo) => {
+        if (!road.parent) return; // replaced while the model loaded
+        const model = new THREE.Mesh(geo, lib.materialsOf("", undefined, color));
+        model.matrixAutoUpdate = false;
+        model.matrix.copy(matrix);
+        model.matrixWorld.copy(matrix); // (the road it hangs on is not moved)
+        model.userData.object = item.object;
+        road.add(model);
+      }).catch((err) => console.warn(err));
+    }
   }
 
   /**

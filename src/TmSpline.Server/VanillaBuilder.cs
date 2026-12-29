@@ -4,8 +4,10 @@ namespace TmSpline.Server;
 
 /// <summary>Where a block library conversion stands (GET /api/vanilla/build).</summary>
 /// <param name="Missing">Files the conversion needs but did not find, as game paths ("GameData/..."): the plugin extracts them.</param>
+/// <param name="Items">How many of the game's items have their model in the library.</param>
+/// <param name="Guesses">Game paths an item's model may be at (most are not in the game): the plugin tries them.</param>
 public sealed record VanillaBuildStatus(bool Running, string? Progress, string? Error, int Blocks, IReadOnlyList<string> Missing,
-    DateTimeOffset? FinishedAt);
+    DateTimeOffset? FinishedAt, int Items = 0, IReadOnlyList<string>? Guesses = null);
 
 /// <summary>
 /// Converts the game files the TMSpline Openplanet plugin extracted (OpenplanetNext\Extract) into the editor's block
@@ -101,11 +103,12 @@ public sealed class VanillaBuilder
                 throw new InvalidOperationException($"VanillaLib exited with 0x{process.ExitCode:X8} after \"{last?.Trim()}\":\n{string.Join("\n", errors.Select(e => e.Trim()).Where(e => !e.StartsWith("---", StringComparison.Ordinal) && !e.StartsWith("Repeat ", StringComparison.Ordinal)).Take(6))}");
             }
 
-            var missing = ReadMissing();
-            var blocks = CountBlocks(summary);
-            _logger.LogInformation("Block library converted in {Seconds:0} s: {Blocks} blocks, {Missing} files missing",
-                (DateTime.UtcNow - started).TotalSeconds, blocks, missing.Count);
-            lock (_lock) _status = new VanillaBuildStatus(false, null, null, blocks, missing, DateTimeOffset.UtcNow);
+            var missing = ReadPaths("missing-files.txt");
+            var guesses = ReadPaths("guessed-files.txt");
+            var (blocks, items) = (Count(summary, "blocks"), Count(summary, "items"));
+            _logger.LogInformation("Block library converted in {Seconds:0} s: {Blocks} blocks, {Items} items, {Missing} files missing",
+                (DateTime.UtcNow - started).TotalSeconds, blocks, items, missing.Count);
+            lock (_lock) _status = new VanillaBuildStatus(false, null, null, blocks, missing, DateTimeOffset.UtcNow, items, guesses);
         }
         catch (Exception e)
         {
@@ -114,10 +117,69 @@ public sealed class VanillaBuilder
         }
     }
 
-    /// <summary>VanillaLib's list of referenced files it did not find, as game paths below the extract folder.</summary>
-    private List<string> ReadMissing()
+    /// <summary>The game's items the library converts (the catalogue's), by the names the game has them under.</summary>
+    public static IReadOnlyList<string> ItemNames { get; } =
+        TmSpline.Core.Model.PlaceableItems.Families.SelectMany(f => f.Items).Select(i => i.Name).ToList();
+
+    /// <summary>
+    /// How the game snaps each item while it is placed (snap grid, pivots, magnets), as the plugin read it from the game:
+    /// kept in item-placement.json next to the library. Later answers add to earlier ones. Returns how many are known.
+    /// </summary>
+    public int SetItemPlacement(IReadOnlyDictionary<string, System.Text.Json.JsonElement> placement)
     {
-        var file = Path.Combine(OutDir!, "missing-files.txt");
+        if (!Enabled) throw new InvalidOperationException("Building the block library is not configured.");
+        var known = new HashSet<string>(ItemNames, StringComparer.Ordinal);
+        lock (_lock)
+        {
+            Directory.CreateDirectory(OutDir!);
+            var path = Path.Combine(OutDir!, "item-placement.json");
+            Dictionary<string, System.Text.Json.JsonElement> all = new(StringComparer.Ordinal);
+            try
+            {
+                if (File.Exists(path)) all = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, System.Text.Json.JsonElement>>(File.ReadAllText(path)) ?? all;
+            }
+            catch (System.Text.Json.JsonException) { /* written anew */ }
+            foreach (var (name, value) in placement)
+                if (known.Contains(name) && value.ValueKind == System.Text.Json.JsonValueKind.Object) all[name] = value;
+            File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(all));
+            return all.Count;
+        }
+    }
+
+    /// <summary>
+    /// Which game file each item's model is ("GameData/..."), as the plugin read it from the game: kept in item-files.json
+    /// next to the library, where VanillaLib reads it. Later answers add to earlier ones. Returns how many are known.
+    /// </summary>
+    public int SetItemFiles(IReadOnlyDictionary<string, string> files)
+    {
+        if (!Enabled) throw new InvalidOperationException("Building the block library is not configured.");
+        var known = new HashSet<string>(ItemNames, StringComparer.Ordinal);
+        lock (_lock)
+        {
+            Directory.CreateDirectory(OutDir!);
+            var path = Path.Combine(OutDir!, "item-files.json");
+            Dictionary<string, string> all = new(StringComparer.Ordinal);
+            try
+            {
+                if (File.Exists(path)) all = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path)) ?? all;
+            }
+            catch (System.Text.Json.JsonException) { /* written anew */ }
+            foreach (var (name, file) in files)
+            {
+                // Only the catalogue's items, and only files of the game's own data (no way out of the extract folder).
+                var clean = file.Replace('\\', '/');
+                if (!known.Contains(name) || !clean.StartsWith("GameData/", StringComparison.OrdinalIgnoreCase) || clean.Split('/').Contains("..")) continue;
+                all[name] = clean;
+            }
+            File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(all));
+            return all.Count;
+        }
+    }
+
+    /// <summary>A list VanillaLib wrote (files it did not find, or paths it guessed), as game paths below the extract folder.</summary>
+    private List<string> ReadPaths(string name)
+    {
+        var file = Path.Combine(OutDir!, name);
         if (!File.Exists(file)) return [];
         return File.ReadAllLines(file).Where(l => l.Length > 0)
             .Select(l => Path.GetRelativePath(ExtractDir!, l).Replace('\\', '/'))
@@ -125,11 +187,11 @@ public sealed class VanillaBuilder
             .ToList();
     }
 
-    /// <summary>The block count from VanillaLib's summary line ("Wrote â€¦: N blocks, â€¦").</summary>
-    private static int CountBlocks(string? summary)
+    /// <summary>A count from VanillaLib's summary line ("Wrote ...: N blocks, M items, ...").</summary>
+    private static int Count(string? summary, string what)
     {
         if (summary is null) return 0;
-        var match = System.Text.RegularExpressions.Regex.Match(summary, @"(\d+) blocks");
+        var match = System.Text.RegularExpressions.Regex.Match(summary, $@"(\d+) {what}");
         return match.Success ? int.Parse(match.Groups[1].Value) : 0;
     }
 }

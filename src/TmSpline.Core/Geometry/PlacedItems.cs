@@ -7,8 +7,11 @@ namespace TmSpline.Core.Geometry;
 /// The game's items placed on a road (TrackObjectKind.Item, and Pillar: the round obstacle pillar of its size). One rule
 /// for all of them: the item's origin on the driving surface at the object's place, lifted so that the item's ground
 /// height (PlaceableItem.Ground) is on the surface, plus the object's raise; upright to the surface there (so it stays
-/// upright on banked and bent road, in pipes and loops), its +Z along the road turned by the object's turn. The export
-/// writes them into the map by name; the editor shows a stand-in of the item's rough size.
+/// upright on banked and bent road, in pipes and loops), its +Z along the road turned by the object's turn plus the
+/// item's own (PlaceableItem.Turn); items placed by their middle (PlaceableItem.Centred) have the middle of their box
+/// there instead of their origin. An item attached to another one (TrackObject.On) is where that item is, moved and
+/// turned in that item's own space. The export writes them into the map by name; the editor shows the game's model, or
+/// a stand-in of the item's size.
 /// </summary>
 public static class PlacedItems
 {
@@ -30,8 +33,10 @@ public static class PlacedItems
     /// <summary>Half of what the item takes of the road's width, turned as the object is.</summary>
     private static double HalfWidth(PlaceableItem item, double turnDegrees)
     {
-        var a = turnDegrees * Math.PI / 180;
-        var (x, z) = (Math.Max(Math.Abs(item.Box.MinX), Math.Abs(item.Box.MaxX)), Math.Max(Math.Abs(item.Box.MinZ), Math.Abs(item.Box.MaxZ)));
+        var a = (turnDegrees + item.Turn) * Math.PI / 180;
+        var b = item.Box;
+        var (x, z) = item.Centred ? ((b.MaxX - b.MinX) / 2, (b.MaxZ - b.MinZ) / 2)
+            : (Math.Max(Math.Abs(b.MinX), Math.Abs(b.MaxX)), Math.Max(Math.Abs(b.MinZ), Math.Abs(b.MaxZ)));
         // (Round shapes are as wide whichever way they face.)
         return item.Shape is ItemStandIn.Cylinder or ItemStandIn.Sphere or ItemStandIn.HalfSphere or ItemStandIn.Cone ? x
             : Math.Abs(Math.Cos(a)) * x + Math.Abs(Math.Sin(a)) * z;
@@ -54,9 +59,11 @@ public static class PlacedItems
     public static IEnumerable<Placed> All(Track track, IReadOnlyList<Ring> rings, double[] segmentStarts)
     {
         var gaps = TrackObjects.GapRanges(track, segmentStarts);
+        var attached = track.Objects.Any(o => o.On > 0);
+        var built = attached ? new Dictionary<int, Placed>() : null;
         foreach (var o in track.Objects)
         {
-            if (o.Segment < 0 || o.Segment >= segmentStarts.Length - 1 || ItemOf(o) is not { } item) continue;
+            if (o.On > 0 || o.Segment < 0 || o.Segment >= segmentStarts.Length - 1 || ItemOf(o) is not { } item) continue;
             var distance = TrackObjects.CenterDistance(o, segmentStarts);
             var (across, placed) = Footing(o, rings, distance, gaps);
             if (!placed) continue;
@@ -64,9 +71,35 @@ public static class PlacedItems
             var (point, up) = TrackObjects.SurfacePointBeyond(ring, across);
             var along = (ring.Tangent - up * Vec3d.Dot(ring.Tangent, up)).Normalized();
             // Turned about the normal: positive towards the road's right.
-            var turn = o.Turn * Math.PI / 180;
+            var turn = (o.Turn + item.Turn) * Math.PI / 180;
             var forward = turn == 0 ? along : (along * Math.Cos(turn) + Vec3d.Cross(along, up).Normalized() * Math.Sin(turn)).Normalized();
-            yield return new Placed(o, item, point + up * (o.Raise - item.Ground), forward, up);
+            var origin = point + up * (o.Raise - item.Ground);
+            if (item.Centred)
+                origin -= Vec3d.Cross(up, forward).Normalized() * ((item.Box.MinX + item.Box.MaxX) / 2) + forward * ((item.Box.MinZ + item.Box.MaxZ) / 2);
+            var onRoad = new Placed(o, item, origin, forward, up);
+            if (o.Id > 0) built?.TryAdd(o.Id, onRoad);
+            yield return onRoad;
+        }
+        if (built is null) yield break;
+        // The attached ones, once the item they are attached to is built (an item attached to nothing built is not built).
+        var waiting = track.Objects.Where(o => o.On > 0 && ItemOf(o) is not null).ToList();
+        for (var found = true; found && waiting.Count > 0;)
+        {
+            found = false;
+            for (var i = waiting.Count - 1; i >= 0; i--)
+            {
+                var o = waiting[i];
+                if (!built.TryGetValue(o.On, out var parent)) continue;
+                waiting.RemoveAt(i);
+                found = true;
+                var side = Vec3d.Cross(parent.Up, parent.Forward).Normalized();
+                Vec3d Out(Vector3 v) => side * v.X + parent.Up * v.Y + parent.Forward * v.Z;
+                var p = o.LocalPosition;
+                var placed = new Placed(o, ItemOf(o)!, parent.Origin + side * p.X + parent.Up * p.Y + parent.Forward * p.Z,
+                    Out(Vector3.Transform(Vector3.UnitZ, o.LocalTurn)).Normalized(), Out(Vector3.Transform(Vector3.UnitY, o.LocalTurn)).Normalized());
+                if (o.Id > 0) built.TryAdd(o.Id, placed);
+                yield return placed;
+            }
         }
     }
 
@@ -98,40 +131,67 @@ public static class PlacedItems
             var tint = PlaceableItems.TintOf(p.Object.Color) ?? p.Item.Tint;
             var material = chunk.MaterialIndex(new TmMaterial($"Item_{tint}", "CustomConcrete", Color: tint));
             var frame = new Frame(p.Origin, Vec3d.Cross(p.Up, p.Forward).Normalized(), p.Up, p.Forward);
-            var b = p.Item.Box;
-            switch (p.Item.Shape)
-            {
-                case ItemStandIn.Cylinder: Round(chunk, material, frame, b, [(0, 1), (1, 1)]); break;
-                case ItemStandIn.Cone: Round(chunk, material, frame, b, [(0, 1), (1, 0)]); break;
-                case ItemStandIn.Sphere: Round(chunk, material, frame, b, Enumerable.Range(0, 9).Select(i => ((1 - Math.Cos(Math.PI * i / 8)) / 2, Math.Sin(Math.PI * i / 8))).ToArray()); break;
-                case ItemStandIn.HalfSphere: Round(chunk, material, frame, b, Enumerable.Range(0, 6).Select(i => (Math.Sin(Math.PI * i / 10), Math.Cos(Math.PI * i / 10))).ToArray()); break;
-                // Round about Z: the same shape in a frame with Y and Z swapped.
-                case ItemStandIn.Along:
-                    Round(chunk, material, frame with { Y = frame.Z, Z = frame.Y }, new ItemBox(b.MinX, b.MaxX, b.MinZ, b.MaxZ, b.MinY, b.MaxY), [(0, 1), (1, 1)]);
-                    break;
-                case ItemStandIn.Arc:
-                {
-                    // A quarter circle of radius r from the origin (heading +X) to (r, 0, r), as short straight pieces.
-                    var (r, thick) = (b.MaxZ, b.MaxY);
-                    const int pieces = 8;
-                    for (var i = 0; i < pieces; i++)
-                    {
-                        var (a0, a1) = (Math.PI / 2 * i / pieces, Math.PI / 2 * (i + 1) / pieces);
-                        var (p0, p1) = (frame.At(r * Math.Sin(a0), 0, r * (1 - Math.Cos(a0))), frame.At(r * Math.Sin(a1), 0, r * (1 - Math.Cos(a1))));
-                        var dir = (p1 - p0).Normalized();
-                        Box(chunk, material, (p0 + p1) * 0.5, Vec3d.Cross(frame.Y, dir).Normalized() * thick, frame.Y * thick, (p1 - p0) * 0.5);
-                    }
-                    break;
-                }
-                default:
-                    Box(chunk, material, frame.At((b.MinX + b.MaxX) / 2, (b.MinY + b.MaxY) / 2, (b.MinZ + b.MaxZ) / 2),
-                        frame.X * ((b.MaxX - b.MinX) / 2), frame.Y * ((b.MaxY - b.MinY) / 2), frame.Z * ((b.MaxZ - b.MinZ) / 2));
-                    break;
-            }
+            StandIn(chunk, material, frame, p.Item);
             var tag = -1 - track.Objects.IndexOf(p.Object);
             for (var t = firstTriangle; t < chunk.Triangles.Count; t++) chunk.Triangles[t] = chunk.Triangles[t] with { Segment = tag };
         }
         return chunk;
+    }
+
+    /// <summary>An item's stand-in in a frame of the item's own space (the frame's origin is the item's).</summary>
+    private static void StandIn(MeshChunk chunk, int material, Frame frame, PlaceableItem item)
+    {
+        var b = item.Box;
+        switch (item.Shape)
+        {
+            case ItemStandIn.Cylinder: Round(chunk, material, frame, b, [(0, 1), (1, 1)]); break;
+            case ItemStandIn.Cone: Round(chunk, material, frame, b, [(0, 1), (1, 0)]); break;
+            case ItemStandIn.Sphere: Round(chunk, material, frame, b, Enumerable.Range(0, 9).Select(i => ((1 - Math.Cos(Math.PI * i / 8)) / 2, Math.Sin(Math.PI * i / 8))).ToArray()); break;
+            case ItemStandIn.HalfSphere: Round(chunk, material, frame, b, Enumerable.Range(0, 6).Select(i => (Math.Sin(Math.PI * i / 10), Math.Cos(Math.PI * i / 10))).ToArray()); break;
+            // Round about Z: the same shape in a frame with Y and Z swapped.
+            case ItemStandIn.Along:
+                Round(chunk, material, frame with { Y = frame.Z, Z = frame.Y }, new ItemBox(b.MinX, b.MaxX, b.MinZ, b.MaxZ, b.MinY, b.MaxY), [(0, 1), (1, 1)]);
+                break;
+            case ItemStandIn.Arc:
+            {
+                // A quarter circle of radius r from the origin (heading +X) to (r, 0, r), as short straight pieces.
+                var (r, thick) = (b.MaxZ, b.MaxY);
+                const int pieces = 8;
+                for (var i = 0; i < pieces; i++)
+                {
+                    var (a0, a1) = (Math.PI / 2 * i / pieces, Math.PI / 2 * (i + 1) / pieces);
+                    var (p0, p1) = (frame.At(r * Math.Sin(a0), 0, r * (1 - Math.Cos(a0))), frame.At(r * Math.Sin(a1), 0, r * (1 - Math.Cos(a1))));
+                    var dir = (p1 - p0).Normalized();
+                    Box(chunk, material, (p0 + p1) * 0.5, Vec3d.Cross(frame.Y, dir).Normalized() * thick, frame.Y * thick, (p1 - p0) * 0.5);
+                }
+                break;
+            }
+            default:
+                Box(chunk, material, frame.At((b.MinX + b.MaxX) / 2, (b.MinY + b.MaxY) / 2, (b.MinZ + b.MaxZ) / 2),
+                    frame.X * ((b.MaxX - b.MinX) / 2), frame.Y * ((b.MaxY - b.MinY) / 2), frame.Z * ((b.MaxZ - b.MinZ) / 2));
+                break;
+        }
+    }
+
+    /// <summary>
+    /// An item's stand-in in the item's own space, for the editor's ghost while placing: vertex count, index count
+    /// (Int32), positions and normals (Float32 xyz each), indices (UInt32). Empty for a name the catalogue does not have.
+    /// </summary>
+    public static byte[] StandInMesh(string name)
+    {
+        if (PlaceableItems.Find(name) is not { } item) return [];
+        var chunk = new MeshChunk { Name = "Item" };
+        StandIn(chunk, 0, new Frame(Vec3d.Zero, new Vec3d(1, 0, 0), new Vec3d(0, 1, 0), new Vec3d(0, 0, 1)), item);
+        using var stream = new MemoryStream();
+        using (var w = new BinaryWriter(stream))
+        {
+            w.Write(chunk.Positions.Count);
+            w.Write(chunk.Triangles.Count * 3);
+            foreach (var v in chunk.Positions) { w.Write(v.X); w.Write(v.Y); w.Write(v.Z); }
+            foreach (var v in chunk.Normals) { w.Write(v.X); w.Write(v.Y); w.Write(v.Z); }
+            foreach (var t in chunk.Triangles) { w.Write((uint)t.A); w.Write((uint)t.B); w.Write((uint)t.C); }
+        }
+        return stream.ToArray();
     }
 
     private readonly record struct Frame(Vec3d Origin, Vec3d X, Vec3d Y, Vec3d Z)

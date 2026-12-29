@@ -8,13 +8,17 @@ import { BlockLayer, pillarColumns, VanillaLibrary } from "./vanilla";
  *
  *   /preview.html?blocks=PlatformGrassSlope2Straight,PlatformGrassLoopStart&levels=0,3&size=360
  *
- * blocks: comma-separated names; levels: grid levels to place each block at (0 = ground; above it gets its columns);
+ *   /preview.html?items=ObstaclePillar4m,LightCube4m&color=Blue
+ *
+ * items: comma-separated names of the game's items a road can carry (one row each, the model at its origin, without the
+ * ground); given, it takes the place of blocks. blocks: comma-separated names; levels: grid levels to place each block at (0 = ground; above it gets its columns);
  * dir: block direction 0..3; color: block colour (Default, White, Green, Blue, Red, Black); size: pixels per view. Rows are block × level, columns the views. window.previewDone turns
  * true when the sheet is complete.
  */
 
 const params = new URLSearchParams(location.search);
-const names = (params.get("blocks") ?? "PlatformGrassBase").split(",").map((s) => s.trim()).filter(Boolean);
+const itemNames = (params.get("items") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+const names = itemNames.length ? itemNames : (params.get("blocks") ?? "PlatformGrassBase").split(",").map((s) => s.trim()).filter(Boolean);
 const levels = (params.get("levels") ?? "0,3").split(",").map(Number).filter((n) => Number.isFinite(n) && n >= 0);
 const dir = Math.round(Number(params.get("dir") ?? 0)) & 3;
 const color = (ITEM_COLORS as readonly string[]).includes(params.get("color") ?? "") ? params.get("color") as ItemColor : "Default";
@@ -43,7 +47,8 @@ async function main(): Promise<void> {
     status.textContent = "No block library (run tools/VanillaLib and the development server).";
     return;
   }
-  const rows = names.flatMap((name) => levels.map((level) => ({ name, level })));
+  const asItems = itemNames.length > 0;
+  const rows = asItems ? names.map((name) => ({ name, level: 0 })) : names.flatMap((name) => levels.map((level) => ({ name, level })));
   sheet.width = LABEL_W + VIEWS.length * size;
   sheet.height = rows.length * size;
   const ctx = sheet.getContext("2d")!;
@@ -64,28 +69,35 @@ async function main(): Promise<void> {
     sun.position.set(300, 600, 200);
     scene.add(sun);
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x6f9e4f, roughness: 1 }));
-    scene.add(ground);
+    if (!asItems) scene.add(ground);
     const grid = new THREE.GridHelper(32 * BLOCK_CELL, 32, 0x3f5f30, 0x557a42);
     grid.position.y = 0.02;
     scene.add(grid);
 
-    const known = lib.has(row.name);
+    const known = asItems ? lib.itemMesh(row.name) !== null : lib.has(row.name);
     const block: VanillaBlock = { name: row.name, x: 0, y: row.level, z: 0, dir, ...(color !== "Default" ? { color } : {}) };
     const layer = new BlockLayer();
     layer.setLibrary(lib);
     // Only real geometry: the editor's ground shadow looks like a floor plate here.
     layer.shadowsVisible = false;
-    const pillars = pillarColumns([block], lib);
-    layer.setNeighbours([block, ...pillars]);
-    layer.sync([block], new Set(), null);
-    layer.syncPillars(pillars);
+    if (asItems) {
+      // An item: its model as the library has it, at its origin (the axis cross).
+      const file = lib.itemMesh(row.name);
+      if (file) layer.group.add(new THREE.Mesh(await lib.geometry(file), lib.materialsOf("", undefined, color)));
+      else layer.group.add(new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshStandardMaterial({ color: 0x884444 })));
+    } else {
+      const pillars = pillarColumns([block], lib);
+      layer.setNeighbours([block, ...pillars]);
+      layer.sync([block], new Set(), null);
+      layer.syncPillars(pillars);
+    }
     scene.add(layer.group);
     await lib.settled();
     layer.group.updateMatrixWorld(true);
 
     // Frame the block and its columns down to the ground.
     const box = new THREE.Box3().setFromObject(layer.group);
-    box.expandByPoint(new THREE.Vector3(box.min.x, 0, box.min.z));
+    if (!asItems) box.expandByPoint(new THREE.Vector3(box.min.x, 0, box.min.z));
     const sphere = box.getBoundingSphere(new THREE.Sphere());
     const distance = (sphere.radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2))) * 1.05;
 
@@ -95,7 +107,8 @@ async function main(): Promise<void> {
     wrap(ctx, row.name, 10, y0 + 24, LABEL_W - 20, 18);
     ctx.font = "13px system-ui, sans-serif";
     ctx.fillStyle = "#9aa4ae";
-    ctx.fillText(row.level === 0 ? "on the ground" : `level ${row.level}, on columns`, 10, y0 + size - 44);
+    const extent = box.getSize(new THREE.Vector3());
+    ctx.fillText(asItems ? `${extent.x.toFixed(1)} x ${extent.y.toFixed(1)} x ${extent.z.toFixed(1)} m` : row.level === 0 ? "on the ground" : `level ${row.level}, on columns`, 10, y0 + size - 44);
     ctx.fillText(`dir ${dir}; N = +Z; ${color}`, 10, y0 + size - 24);
     if (!known) {
       ctx.fillStyle = "#ff8a80";
@@ -115,7 +128,7 @@ async function main(): Promise<void> {
       renderer.render(scene, camera);
       const x0 = LABEL_W + v * size;
       ctx.drawImage(renderer.domElement, x0, y0);
-      drawGizmo(ctx, camera, x0, y0, block.y * BLOCK_LEVEL);
+      drawGizmo(ctx, camera, x0, y0, block.y * BLOCK_LEVEL, asItems ? Math.max(0.5, sphere.radius * 0.6) : 16);
       ctx.fillStyle = "rgba(0,0,0,0.55)";
       ctx.fillRect(x0, y0, 92, 20);
       ctx.fillStyle = "#fff";
@@ -133,17 +146,17 @@ async function main(): Promise<void> {
  * Axis cross at the block's origin corner (cell 0,0 of its level): North (+Z), East (-X, the game's East) and Up, 16 m
  * long, projected with the view's camera.
  */
-function drawGizmo(ctx: CanvasRenderingContext2D, camera: THREE.Camera, x0: number, y0: number, height: number): void {
-  const origin = new THREE.Vector3(0, height + 0.5, 0);
+function drawGizmo(ctx: CanvasRenderingContext2D, camera: THREE.Camera, x0: number, y0: number, height: number, length = 16): void {
+  const origin = new THREE.Vector3(0, length < 16 ? height : height + 0.5, 0);
   const toScreen = (p: THREE.Vector3) => {
     const q = p.clone().project(camera);
     return [x0 + (q.x + 1) / 2 * size, y0 + (1 - q.y) / 2 * size] as const;
   };
   const [ox, oy] = toScreen(origin);
   const axes: [string, THREE.Vector3, string][] = [
-    ["N +Z", new THREE.Vector3(0, 0, 16), "#4da3ff"],
-    ["E -X", new THREE.Vector3(-16, 0, 0), "#ff5a4f"],
-    ["Up", new THREE.Vector3(0, 16, 0), "#58e06a"],
+    ["N +Z", new THREE.Vector3(0, 0, length), "#4da3ff"],
+    ["E -X", new THREE.Vector3(-length, 0, 0), "#ff5a4f"],
+    ["Up", new THREE.Vector3(0, length, 0), "#58e06a"],
   ];
   ctx.save();
   ctx.lineWidth = 3;

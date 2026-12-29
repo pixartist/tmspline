@@ -32,16 +32,39 @@ public readonly record struct ItemBox(double MinX, double MaxX, double MinY, dou
 }
 
 /// <summary>
+/// How the game snaps an item while it is placed: the steps of its snap grid (0: none) and its magnets, the places where
+/// another item attaches (six numbers each: x, y, z in the item's own space, then yaw, pitch, roll in degrees of the way
+/// the magnet faces, R = Ry(yaw)·Rx(pitch)·Rz(roll) applied to +Z, as the game's items are turned).
+/// </summary>
+public sealed record ItemSnap(double GridH, double GridV, double[] Magnets);
+
+/// <summary>
 /// One of the game's items a track object can be.
 /// </summary>
 /// <param name="Options">Its value on each of the kind's options (<see cref="ItemFamily.Axes"/>), as in its name ("" where the name has none).</param>
-/// <param name="Box">Its rough extent (measured on the game's model where one was at hand, else from the sizes in its name).</param>
+/// <param name="Box">Its extent: the game's model's, measured (PlaceableItemBoxes); a turning item's is what it sweeps.</param>
 /// <param name="Ground">
 /// The height in the item's own space that sits on the road: 0 for items made with a foot below their origin (pillars,
 /// barriers, flags), the box's underside for items with the origin in their middle (light shapes, tubes).
 /// </param>
 /// <param name="Tint">The stand-in's colour while the item has the game's Default colour (hex RGB).</param>
-public sealed record PlaceableItem(string Name, ItemFamily Family, IReadOnlyList<string> Options, ItemBox Box, double Ground, ItemStandIn Shape, string Tint);
+public sealed record PlaceableItem(string Name, ItemFamily Family, IReadOnlyList<string> Options, ItemBox Box, double Ground, ItemStandIn Shape, string Tint)
+{
+    /// <summary>
+    /// How the item stands on a road when the object's turn is 0: turned about the road's normal by this (degrees,
+    /// positive towards the road's right), for items whose model does not face along its Z (a sign's face, an arch's span).
+    /// </summary>
+    public double Turn { get; init; }
+
+    /// <summary>
+    /// The object's place is the middle of the item's box (seen from above), not the item's origin: for items the game
+    /// made with their origin at one end, which are placed by their middle (an arch over the road).
+    /// </summary>
+    public bool Centred { get; init; }
+
+    /// <summary>The game's snapping of the item (grid, magnets), or null: the game has none for it.</summary>
+    public ItemSnap? Snap { get; init; }
+}
 
 /// <summary>An option of a kind (size, shape, motion, colour variant ...): what tells its items apart.</summary>
 public sealed record ItemAxis(string Key, string Label, IReadOnlyList<(string Value, string Label)> Values);
@@ -80,22 +103,34 @@ public static partial class PlaceableItems
 
     private const string Grey = "8C9096", Light = "FFF2B0", Inflatable = "E8B020", Metal = "5A6068", Barrier = "D8D8D8";
 
+    /// <param name="Box">The extent by the sizes in the name: used while no measurement of the item is at hand.</param>
+    /// <param name="Ground">The height that sits on the road, or <see cref="Underside"/>.</param>
     private readonly record struct Look(ItemBox Box, double Ground, ItemStandIn Shape = ItemStandIn.Box, string? Tint = null);
+
+    /// <summary>For <see cref="Look.Ground"/>: the item sits on its underside (its origin is not at its foot).</summary>
+    private const double Underside = double.NaN;
 
     /// <summary>
     /// A kind: the names it takes (the pattern's named groups are its options), its options in the order the editor shows
     /// them, and each item's stand-in from its options.
     /// </summary>
+    /// <param name="Spin">
+    /// The item's own axis its moving part turns about ('Y': flat on the road, 'Z': about the road's direction), or none:
+    /// the item's extent is what the part sweeps, not the part at rest as measured.
+    /// </param>
+    /// <param name="Turn">See <see cref="PlaceableItem.Turn"/>.</param>
+    /// <param name="Centred">See <see cref="PlaceableItem.Centred"/>.</param>
     private sealed record Rule(string Key, string Label, string Group, string Pattern, string[] Axes, Func<Func<string, string>, Look> Look,
-        bool OnRoad = false, string Tint = Grey, Dictionary<string, string>? Labels = null, Dictionary<string, string[]>? Order = null);
+        bool OnRoad = false, string Tint = Grey, Dictionary<string, string>? Labels = null, Dictionary<string, string[]>? Order = null, char Spin = ' ',
+        double Turn = 0, bool Centred = false);
 
     private static double N(string text) => double.Parse(Regex.Match(text, @"\d+").Value);
     /// <summary>"" 1, "X2" 2, "X4" 4.</summary>
     private static double Times(string text) => text.Length == 0 ? 1 : N(text);
 
     /// <summary>
-    /// The kinds. Sizes marked "measured" are the game's models' (tools/Inspect --prefabbox on the item prefabs at hand);
-    /// the others are from the sizes in the names, to be checked in game.
+    /// The kinds. Each item's extent is the game's model's (<see cref="Measured"/>); the boxes here, from the sizes in the
+    /// names, stand in for an item without a measurement, and say how a kind sits and what its stand-in looks like.
     /// </summary>
     private static readonly Rule[] Rules =
     [
@@ -110,20 +145,20 @@ public static partial class PlaceableItems
             Labels: new() { ["Motion:Level"] = "Moving", ["Motion:SharpLevel"] = "Moving, sharp" }),
         new("Turnstile", "Turnstile", "Obstacles",
             @"^ObstacleTurnstile(?<Size>\d+)m(?<Arms>Simple|Double|Triple)(?<Motion>|LeftLevel|RightLevel|OscillateLevel)(?<Speed>\d?)$", ["Size", "Arms", "Motion", "Speed"],
-            o => new(ItemBox.Of(N(o("Size")), 4, N(o("Size"))), 0, ItemStandIn.Cylinder), OnRoad: true,
+            o => new(ItemBox.Of(2 * N(o("Size")), 4, 2 * N(o("Size"))), 0, ItemStandIn.Cylinder), OnRoad: true, Spin: 'Y',
             Labels: new() { ["Motion:LeftLevel"] = "Turning left", ["Motion:RightLevel"] = "Turning right", ["Motion:OscillateLevel"] = "Oscillating" },
             Order: new() { ["Arms"] = ["Simple", "Double", "Triple"], ["Motion"] = ["", "LeftLevel", "RightLevel", "OscillateLevel"] }),
         // A wheel turning about the road's direction, its hub 4 m above its rim's lowest point (the frames' pivots in the
         // demo map: 12 m for 16 m, 16 m for 24 m), so a rotor and its frame placed at one spot fit together.
         new("Rotor", "Rotor", "Obstacles",
             @"^ObstacleRotor(?<Size>\d+)m(?<Shape>HolesX4|Wing90X2|Wing90)(?<Motion>|Level|OscillateLevel)(?<Speed>\d?)$", ["Size", "Shape", "Motion", "Speed"],
-            o => new(ItemBox.Centred(N(o("Size")), N(o("Size")), 2), -(N(o("Size")) / 2 + 4), ItemStandIn.Along), OnRoad: true,
+            o => new(ItemBox.Centred(N(o("Size")), N(o("Size")), 2), -(N(o("Size")) / 2 + 4), ItemStandIn.Along), OnRoad: true, Spin: 'Z',
             Labels: new() { ["Shape:HolesX4"] = "Disc with 4 holes", ["Shape:Wing90"] = "Wing", ["Shape:Wing90X2"] = "Two wings", ["Motion:Level"] = "Rotating", ["Motion:OscillateLevel"] = "Oscillating" }),
         new("RotorFrame", "Rotor frame", "Obstacles", @"^ObstacleRotorFrame(?<Size>\d+)m$", ["Size"],
             o => new(new ItemBox(-N(o("Size")) / 2 - 2, N(o("Size")) / 2 + 2, -(N(o("Size")) / 2 + 4), N(o("Size")) / 2 + 2, -1, 1), -(N(o("Size")) / 2 + 4), Tint: Metal), OnRoad: true),
         // Measured (the static one's prefab has no mesh at hand; the inflatable tube it matches: 6 m across, 8 m long, origin on its axis).
         new("Tube", "Tube", "Obstacles", @"^ObstacleTube6m(?<Length>|X2)(?<Motion>|RotateLevel|OscillateLevel)(?<Speed>\d?)$", ["Length", "Motion", "Speed"],
-            o => new(ItemBox.Centred(6, 6, 8 * Times(o("Length"))), -3, ItemStandIn.Along), OnRoad: true,
+            o => new(ItemBox.Centred(6, 6, 8 * Times(o("Length"))), Underside, ItemStandIn.Along), OnRoad: true,
             Labels: new() { ["Motion:RotateLevel"] = "Rotating", ["Motion:OscillateLevel"] = "Oscillating" },
             Order: new() { ["Motion"] = ["", "RotateLevel", "OscillateLevel"] }),
         new("Ramp", "Ramp", "Obstacles", @"^Ramp(?<Height>Low|Med|High)v2$", ["Height"],
@@ -142,11 +177,12 @@ public static partial class PlaceableItems
 
         // ---- Signs and decoration.
         // The curve signs are three items, one per colour (checked in game by the owner: red, yellow, green).
+        // Measured: the panel (the same on both faces) lies along the item's Z, so the signs get a quarter turn to face along the road.
         new("CurveSign", "Curve sign", "Signs and decoration", @"^RoadSign(?<Color>|B|C)$", ["Color"],
-            o => new(ItemBox.Of(2, 2.3, 0.2), 0, Tint: o("Color") switch { "B" => "F0C020", "C" => "3FC46E", _ => "E0393E" }),
-            Labels: new() { ["Color:"] = "Red", ["Color:B"] = "Yellow", ["Color:C"] = "Green" }),
+            o => new(ItemBox.Of(0.2, 2.3, 2), 0, Tint: o("Color") switch { "B" => "F0C020", "C" => "3FC46E", _ => "E0393E" }),
+            Labels: new() { ["Color:"] = "Red", ["Color:B"] = "Yellow", ["Color:C"] = "Green" }, Turn: 90),
         new("WrongWaySign", "Wrong way sign", "Signs and decoration", @"^RoadSignWrongWay$", [],
-            o => new(ItemBox.Of(2, 2.3, 0.2), 0, Tint: "E0393E")),
+            o => new(ItemBox.Of(0.2, 2.3, 2), 0, Tint: "E0393E"), Turn: 90),
         // Measured (Flag16m's pole): 1 m below the origin.
         new("Flag", "Flag", "Signs and decoration", @"^Flag(?<Size>\d+)m$", ["Size"],
             o => new(ItemBox.Of(0.3, N(o("Size")), 0.3, -1), 0, ItemStandIn.Cylinder, "F2F2F2")),
@@ -154,9 +190,12 @@ public static partial class PlaceableItems
         new("ShowRig", "Show rig", "Signs and decoration", @"^ShowRig(?<Piece>Straight|Vertical)(?<Size>\d+)m$", ["Piece", "Size"],
             o => new(o("Piece") == "Vertical" ? ItemBox.Of(0.92, N(o("Size")), 0.92) : ItemBox.Of(N(o("Size")), 1.13, 0.37), 0, Tint: Metal),
             Labels: new() { ["Piece:Vertical"] = "Upright" }),
+        // Measured: 32 m long along the item's Z from 2 m behind its origin, the size in the name is the height. Placed by
+        // their middle with a quarter turn, so an arch at the road's middle spans the road.
         new("TunnelArch", "Tunnel support arch", "Signs and decoration", @"^TunnelSupportArch(?<Piece>8m|16m|Center)$", ["Piece"],
-            o => new(o("Piece") switch { "16m" => ItemBox.Of(16, 8, 2), "8m" => ItemBox.Of(8, 4, 2), _ => ItemBox.Of(8, 2, 2) }, 0, Tint: Metal),
-            Labels: new() { ["Piece:8m"] = "8 m", ["Piece:16m"] = "16 m", ["Piece:Center"] = "Centre piece" }, Order: new() { ["Piece"] = ["8m", "16m", "Center"] }),
+            o => new(o("Piece") switch { "16m" => new ItemBox(-1, 1, -2, 15.3, -2, 30), "8m" => new ItemBox(-1, 1, -2, 7.3, -2, 30), _ => new ItemBox(-1, 1, 0, 1.9, 0, 32) }, 0, Tint: Metal),
+            Labels: new() { ["Piece:8m"] = "8 m", ["Piece:16m"] = "16 m", ["Piece:Center"] = "Centre piece" }, Order: new() { ["Piece"] = ["8m", "16m", "Center"] },
+            Turn: 90, Centred: true),
 
         // ---- Lights.
         // Measured: straight tubes stand upright from the origin (0.28 m and 0.45 m thick); curves lie flat, a quarter
@@ -165,24 +204,24 @@ public static partial class PlaceableItems
             o =>
             {
                 var (size, r) = (N(o("Size")), o("Thickness") == "Big" ? 0.22 : 0.14);
-                return o("Shape") == "Curve" ? new(new ItemBox(0, size + r, -r, r, -r, size), -r, ItemStandIn.Arc)
+                return o("Shape") == "Curve" ? new(new ItemBox(0, size + r, -r, r, -r, size), Underside, ItemStandIn.Arc)
                     : new(ItemBox.Of(2 * r, size, 2 * r), 0, ItemStandIn.Cylinder);
             }, Tint: Light, Labels: new() { ["Shape:"] = "Straight" }, Order: new() { ["Thickness"] = ["Small", "Big"] }),
         // Measured: the origin in the middle; X2 is twice as high.
         new("LightCube", "Light cube", "Lights", @"^LightCube(?<Shape>|Slope|SlopeCornerOut|SlopeDiag|Arch)(?<Size>\d+)m(?<Height>|X2)$", ["Shape", "Size", "Height"],
-            o => new(ItemBox.Centred(N(o("Size")), N(o("Size")) * Times(o("Height")), N(o("Size"))), -N(o("Size")) * Times(o("Height")) / 2), Tint: Light,
+            o => new(ItemBox.Centred(N(o("Size")), N(o("Size")) * Times(o("Height")), N(o("Size"))), Underside), Tint: Light,
             Labels: new() { ["Shape:"] = "Cube", ["Shape:SlopeCornerOut"] = "Slope, outer corner", ["Shape:SlopeDiag"] = "Slope, diagonal" },
             Order: new() { ["Shape"] = ["", "Slope", "SlopeCornerOut", "SlopeDiag", "Arch"] }),
         new("LightCylinder", "Light cylinder", "Lights", @"^LightCylinder(?<Shape>|Quarter)(?<Size>\d+)m$", ["Shape", "Size"],
-            o => new(ItemBox.Centred(N(o("Size")), N(o("Size")), N(o("Size"))), -N(o("Size")) / 2, o("Shape").Length == 0 ? ItemStandIn.Cylinder : ItemStandIn.Box), Tint: Light,
+            o => new(ItemBox.Centred(N(o("Size")), N(o("Size")), N(o("Size"))), Underside, o("Shape").Length == 0 ? ItemStandIn.Cylinder : ItemStandIn.Box), Tint: Light,
             Labels: new() { ["Shape:"] = "Full" }),
         // Measured: the full and the quarter one have the origin in the sphere's middle, the half one stands on its flat side.
         new("LightSphere", "Light sphere", "Lights", @"^LightSphere(?<Shape>|Demi|Quarter)(?<Size>\d+)m$", ["Shape", "Size"],
             o => o("Shape") == "Demi" ? new(ItemBox.Of(N(o("Size")), N(o("Size")) / 2, N(o("Size"))), 0, ItemStandIn.HalfSphere)
-                : new(ItemBox.Centred(N(o("Size")), N(o("Size")), N(o("Size"))), -N(o("Size")) / 2, ItemStandIn.Sphere), Tint: Light,
+                : new(ItemBox.Centred(N(o("Size")), N(o("Size")), N(o("Size"))), Underside, ItemStandIn.Sphere), Tint: Light,
             Labels: new() { ["Shape:"] = "Full", ["Shape:Demi"] = "Half" }),
         new("LightCone", "Light cone", "Lights", @"^LightCone(?<Size>\d+)mX2$", ["Size"],
-            o => new(ItemBox.Centred(N(o("Size")), 2 * N(o("Size")), N(o("Size"))), -N(o("Size")), ItemStandIn.Cone), Tint: Light),
+            o => new(ItemBox.Centred(N(o("Size")), 2 * N(o("Size")), N(o("Size"))), Underside, ItemStandIn.Cone), Tint: Light),
 
         // ---- Inflatables. Measured: mats are 8 m squares from the origin's height up, tubes 6 m across with the origin on their axis.
         new("InflatableBorder", "Inflatable border", "Inflatables", @"^InflatableBorder1m(?<Piece>Straight\d+m|CornerIn|CornerOut|Curve\dOut|Curve\dIn)$", ["Piece"],
@@ -201,14 +240,14 @@ public static partial class PlaceableItems
                 ["Piece:8Start1x1"] = "Start (slope 8)", ["Piece:8End1x1"] = "End (slope 8)",
             },
             Order: new() { ["Piece"] = ["Base1x1", "Straight1x1", "End1x1", "StraightDiagIn", "StraightDiagOutv2", "4Straight1x1", "8Start1x1", "8Straight1x1", "8End1x1"] }),
-        // The mat's underside on the road: the tube's axis (the origin) is in the mat's middle (2 m up), or 1 m up where the tops are level.
+        // The mat's underside on the road (measured: 1 m below the origin with the tube in the mat's middle, 2 m where the tops are level).
         new("InflatableMatToTube", "Inflatable mat to tube", "Inflatables", @"^InflatableMat4mToTube6m(?<Piece>Center|Flat)(?<Length>|X2)$", ["Piece", "Length"],
-            o => new(ItemBox.Centred(8, 6, 8 * Times(o("Length"))), o("Piece") == "Center" ? -2 : -1), Tint: Inflatable,
+            o => new(ItemBox.Of(8, 6, 8 * Times(o("Length")), o("Piece") == "Center" ? -1 : -2), Underside), Tint: Inflatable,
             Labels: new() { ["Piece:Center"] = "Tube in the middle", ["Piece:Flat"] = "Tops level" }),
         new("InflatableTube", "Inflatable tube", "Inflatables",
             @"^InflatableTube(?<Piece>Straight|Curve\d|Slope2Straight|Slope4Straight|SlopeBase|SlopeStart|SlopeEnd)(?<Length>|X2|X4)$", ["Piece", "Length"],
-            o => o("Piece").StartsWith("Curve") ? new(ItemBox.Centred(8 * N(o("Piece")), 6, 8 * N(o("Piece"))), -3)
-                : new(ItemBox.Centred(6, 6, 8 * Times(o("Length"))), -3, o("Piece") == "Straight" ? ItemStandIn.Along : ItemStandIn.Box), Tint: Inflatable,
+            o => o("Piece").StartsWith("Curve") ? new(ItemBox.Centred(8 * N(o("Piece")), 6, 8 * N(o("Piece"))), Underside)
+                : new(ItemBox.Centred(6, 6, 8 * Times(o("Length"))), Underside, o("Piece") == "Straight" ? ItemStandIn.Along : ItemStandIn.Box), Tint: Inflatable,
             Labels: new() { ["Piece:Slope2Straight"] = "Slope 2, straight", ["Piece:Slope4Straight"] = "Slope 4, straight", ["Piece:SlopeBase"] = "Slope, base", ["Piece:SlopeStart"] = "Slope, start", ["Piece:SlopeEnd"] = "Slope, end" },
             Order: new() { ["Piece"] = ["Straight", "Curve1", "Curve2", "Curve3", "Curve4", "SlopeBase", "SlopeStart", "Slope2Straight", "Slope4Straight", "SlopeEnd"] }),
     ];
@@ -247,13 +286,32 @@ public static partial class PlaceableItems
             foreach (var m in matches.OrderBy(m => string.Concat(m.Options.Select((v, i) => (char)('A' + Index(i, v))))))
             {
                 var look = rule.Look(key => m.Options[Array.IndexOf(rule.Axes, key)]);
-                var item = new PlaceableItem(m.Name, family, m.Options, look.Box, look.Ground, look.Shape, look.Tint ?? rule.Tint);
+                var box = Measured.TryGetValue(m.Name, out var measured) ? Swept(measured, rule.Spin) : look.Box;
+                var item = new PlaceableItem(m.Name, family, m.Options, box, double.IsNaN(look.Ground) ? box.MinY : look.Ground, look.Shape, look.Tint ?? rule.Tint)
+                    { Turn = rule.Turn, Centred = rule.Centred, Snap = Snaps.GetValueOrDefault(m.Name) };
                 family.Items.Add(item);
                 byName[m.Name] = item;
             }
             families.Add(family);
         }
         return (families, byName);
+    }
+
+    /// <summary>What a part measured at rest sweeps when it turns about the item's Y or Z axis (through the origin).</summary>
+    private static ItemBox Swept(ItemBox b, char spin)
+    {
+        double Reach(double min, double max) => Math.Max(Math.Abs(min), Math.Abs(max));
+        if (spin == 'Y')
+        {
+            var r = Math.Max(Reach(b.MinX, b.MaxX), Reach(b.MinZ, b.MaxZ));
+            return b with { MinX = -r, MaxX = r, MinZ = -r, MaxZ = r };
+        }
+        if (spin == 'Z')
+        {
+            var r = Math.Max(Reach(b.MinX, b.MaxX), Reach(b.MinY, b.MaxY));
+            return b with { MinX = -r, MaxX = r, MinY = -r, MaxY = r };
+        }
+        return b;
     }
 
     private static int Rank(Rule rule, string axis, string a, string b)
@@ -324,6 +382,29 @@ public static partial class PlaceableItems
                     w.WriteStartArray("options");
                     foreach (var option in item.Options) w.WriteStringValue(option);
                     w.WriteEndArray();
+                    // How the item stands on a road (PlacedItems), for the editor's ghost while placing.
+                    w.WriteStartArray("box");
+                    foreach (var v in new[] { item.Box.MinX, item.Box.MaxX, item.Box.MinY, item.Box.MaxY, item.Box.MinZ, item.Box.MaxZ }) w.WriteNumberValue(v);
+                    w.WriteEndArray();
+                    w.WriteNumber("ground", item.Ground);
+                    w.WriteString("tint", item.Tint);
+                    if (item.Turn != 0) w.WriteNumber("turn", item.Turn);
+                    if (item.Centred) w.WriteBoolean("centred", true);
+                    if (item.Shape is ItemStandIn.Cylinder or ItemStandIn.Sphere or ItemStandIn.HalfSphere or ItemStandIn.Cone) w.WriteBoolean("round", true);
+                    // How it snaps to other items (the editor attaches items by it).
+                    if (item.Snap is { } snap)
+                    {
+                        w.WriteStartArray("grid");
+                        w.WriteNumberValue(snap.GridH);
+                        w.WriteNumberValue(snap.GridV);
+                        w.WriteEndArray();
+                        if (snap.Magnets.Length > 0)
+                        {
+                            w.WriteStartArray("magnets");
+                            foreach (var v in snap.Magnets) w.WriteNumberValue(v);
+                            w.WriteEndArray();
+                        }
+                    }
                     w.WriteEndObject();
                 }
                 w.WriteEndArray();

@@ -6,7 +6,7 @@ import { DIRECTIONS, type BlockCatalogEntry } from "./vanilla";
 import { FORESTS, forestsOf, SCENERY_THEMES } from "./scenery";
 import { EDGE_DROP, OWN_TERRAIN_DEFAULTS } from "./ownTerrain";
 import { DriveLine } from "./drive";
-import { axisValues, DEFAULT_ITEM, hasColorVariants, itemCatalog, itemFamily, loadItemCatalog, withOption } from "./placeables";
+import { axisValues, DEFAULT_ITEM, hasColorVariants, itemCatalog, itemFamily, itemLabel, loadItemCatalog, withOption } from "./placeables";
 import { createItemMenu } from "./itemMenu";
 
 /** Scenery panel settings (kept while the page is open). */
@@ -197,9 +197,9 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
     Gate: "Click the road to put a gate there: start, checkpoint, finish, an effect or another car",
   };
   const placeButtons = OBJECT_KINDS.map((kind) =>
-    [kind, button(kind, placeTitles[kind], () => editor.setPlaceMode(editor.placeMode === kind ? null : kind))] as const);
+    [kind, button(kind, placeTitles[kind], () => (editor.placeMode === kind ? editor.endPlacing() : editor.setPlaceMode(kind)))] as const);
   // Which kind of item the Item button places; choosing one starts placing it.
-  const itemKinds = createItemMenu("The kind of item to place (its size, shape and colour are set on the placed item; the next one is placed like the last)", (family) => {
+  const itemKinds = createItemMenu("The kind of item to place (its size, variant and colour: the choices beside it; the next one is placed like the last)", (family) => {
     editor.placeItem = { name: lastItemOf.get(family.key) ?? family.items[0].name };
     editor.setPlaceMode("Item");
   });
@@ -208,6 +208,47 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
   const itemPair = Object.assign(document.createElement("span"), { className: "pair" });
   placeButtons[0][1].replaceWith(itemPair);
   itemPair.append(placeButtons[0][1], itemKinds.element);
+  // Which of the kind's items is placed (size, shape, motion ...) and in which of the game's colours: one choice each,
+  // as on a placed item. Choosing takes the item in hand.
+  const itemOptions = Object.assign(document.createElement("span"), { className: "pair item-options" });
+  itemPair.append(itemOptions); // (with the button and the kind when the toolbar wraps)
+  let itemOptionsShown = "";
+  const showItemOptions = () => {
+    const entry = itemCatalog()?.byName.get(editor.placeItem.name);
+    const shown = `${entry?.item.name ?? ""}|${editor.placeItem.color ?? "Default"}`;
+    if (shown === itemOptionsShown) return;
+    itemOptionsShown = shown;
+    itemOptions.replaceChildren();
+    if (!entry) return;
+    const { family, item } = entry;
+    const choice = (label: string, values: { value: string; label: string }[], value: string, choose: (v: string) => void) => {
+      const select = Object.assign(document.createElement("select"), { title: `${label} of the item to place` });
+      // (The heading says what the choice is, when the list is open.)
+      const group = Object.assign(document.createElement("optgroup"), { label });
+      for (const v of values) group.append(new Option(v.label, v.value));
+      select.append(group);
+      select.value = value;
+      select.addEventListener("change", () => {
+        choose(select.value);
+        select.blur();
+        if (editor.placeMode !== "Item") editor.setPlaceMode("Item");
+        else editor.onChange();
+      });
+      itemOptions.append(select);
+    };
+    family.axes.forEach((axis, i) => {
+      const values = axisValues(family, item, i);
+      if (axis.values.length < 2 || values.length < 2) return;
+      choice(axis.label, values, item.options[i], (v) => {
+        const name = withOption(family, item, i, v).name;
+        editor.placeItem = { name, color: editor.placeItem.color };
+        lastItemOf.set(family.key, name);
+      });
+    });
+    choice(hasColorVariants(family) ? "Game color" : "Color", ITEM_COLORS.map((c) => ({ value: c, label: c })), editor.placeItem.color ?? "Default", (v) => {
+      editor.placeItem = { name: editor.placeItem.name, color: v === "Default" ? undefined : (v as ItemColor) };
+    });
+  };
   void loadItemCatalog().then((catalog) => {
     itemKinds.setCatalog(catalog);
     editor.onChange();
@@ -290,11 +331,11 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
     else if (key === "t") editor.addTrack();
     else if (key === "i") insertPoint();
     else if (key === "k" && import.meta.env.DEV) togglePins();
-    else if (key === "p") editor.setPlaceMode(editor.placeMode === "Item" ? null : "Item");
+    else if (key === "p") { if (editor.placeMode === "Item") editor.endPlacing(); else editor.setPlaceMode("Item"); }
     else if (key === "h") editor.setPlaceMode(editor.placeMode === "Hole" ? null : "Hole");
     else if (key === "m") smooth(e.shiftKey);
     else if (key === "b") { e.preventDefault(); palette.toggle(blocksButton); }
-    else if (key === "r") editor.rotateBlock(e.shiftKey ? -1 : 1);
+    else if (key === "r") { if (!editor.nextPlacedItemMagnet(e.shiftKey ? -1 : 1)) editor.rotateBlock(e.shiftKey ? -1 : 1); }
     else if (key === "x") toggleSnap();
     else if (key === "tab") { if (editor.toggleFreeBlock()) e.preventDefault(); }
     else if (key === "pageup" || key === "pagedown") { if (editor.raiseBlock(key === "pageup" ? 1 : -1)) e.preventDefault(); }
@@ -304,7 +345,7 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
     else if (key === "escape") {
       if (palette.isOpen) palette.close();
       else if (editor.insertMode) editor.setInsertMode(false);
-      else if (editor.placeMode) editor.setPlaceMode(null);
+      else if (editor.placeMode) editor.endPlacing();
       else if (editor.blockPlace) editor.setBlockPlaceMode(null);
       else if (editor.pinMode) editor.setPinMode(false);
       else editor.select(null);
@@ -317,6 +358,7 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
         editor.edit((t) => { for (const i of indices) t.points[i].width = clamp(t.points[i].width + step, 4, 512); }, false, `width:${indices.join(",")}`);
       }
     }
+    else if ((key === "q" || key === "e") && editor.turnPlacedItem(key === "q" ? -1 : 1, e.shiftKey)) { /* the item being placed */ }
     else if (key === "q" || key === "e") {
       const s = editor.selection;
       const indices = s?.kind === "handle" ? [s.index] : editor.selectedPoints();
@@ -372,6 +414,7 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
     insertButton.classList.toggle("active", editor.insertMode);
     for (const [kind, b] of placeButtons) b.classList.toggle("active", editor.placeMode === kind);
     itemKinds.show(itemFamily(editor.placeItem.name)?.key ?? "Pillar", "Pillar (round)");
+    showItemOptions();
     blocksButton.classList.toggle("active", !!editor.blockPlace || palette.isOpen);
     snapButton.classList.toggle("active", editor.snapStep > 0);
     snapButton.textContent = editor.snapStep > 0 ? `Snap ${editor.snapStep} m` : "Snap";
@@ -618,7 +661,7 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
   const obj = s?.kind === "object" ? t.objects[s.index] : undefined;
   const key = `${editor.active}/${editor.map.tracks.length}:${s?.kind}:${s && "index" in s ? s.index : ""}:${t.points.length}:${t.closed}:${seg?.surface}:${seg?.effect}:${seg?.borders}:${seg?.borderMaterial}:${seg?.underside}:${seg?.undersideMaterial}:${seg?.bumps}:${seg?.signs}`
     + `:${(s?.kind === "point" || s?.kind === "handle") ? `${t.points[s.index]?.borders}:${(t.points[s.index]?.edgeAnchor ?? 0) > 0}:${t.points[s.index]?.waypoint}:${editor.map.tracks.flatMap((tr) => tr.points.map((q) => q.checkpointGroup ?? 0)).join(",")}:${profileChoice}:${Object.keys(loadProfiles()).join("/")}` : ""}`
-    + `:${t.objects.length}:${obj?.kind}:${obj?.item ?? ""}:${!!itemCatalog()}:${obj?.shape}:${obj?.look ?? ""}:${obj?.gate ?? ""}:${obj?.checkpointGroup ?? ""}:${editor.map.tracks.flatMap((tr) => tr.objects.map((q) => q.checkpointGroup ?? 0)).join(",")}:${t.closed}:${editor.map.blocks.length}:${!!editor.library}`
+    + `:${t.objects.length}:${obj?.kind}:${obj?.on ?? ""}:${obj?.item ?? ""}:${!!itemCatalog()}:${obj?.shape}:${obj?.look ?? ""}:${obj?.gate ?? ""}:${obj?.checkpointGroup ?? ""}:${editor.map.tracks.flatMap((tr) => tr.objects.map((q) => q.checkpointGroup ?? 0)).join(",")}:${t.closed}:${editor.map.blocks.length}:${!!editor.library}`
     + `:${scenery.mode}:${scenery.hills}:${scenery.cliffs === 0}:${scenery.forest === "none"}:${!!editor.map.terrain}:${paint.brush}:${editor.map.environment ?? ""}`
     + `:${s?.kind === "block" ? !!editor.map.blocks[s.index]?.free : ""}:${s?.kind === "blocks" || s?.kind === "points" ? `${s.kind}${s.indices.join(",")}` : ""}`
     + `:pins${editor.pinMode}:${editor.pins.map((p) => p.n).join(",")}`;
@@ -1092,9 +1135,15 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
         });
         editor.placeItem = { name: o().item ?? DEFAULT_ITEM, color: o().color };
       });
-      rangeField(root, "Offset m", -32, 32, 0.1, () => o().offset, (v) => set("Offset", (x) => (x.offset = v)), 256);
-      rangeField(root, "Turn °", -180, 180, 1, () => o().turn ?? 0, (v) => set("Turn", (x) => { if (v) x.turn = Math.max(-360, Math.min(360, v)); else delete x.turn; }), 360);
-      rangeField(root, "Raise m", -8, 32, 0.1, () => o().raise ?? 0, (v) => set("Raise", (x) => { if (v) x.raise = Math.max(-64, Math.min(256, v)); else delete x.raise; }), 256);
+      if (obj.on) {
+        const parent = editor.track.objects.find((x) => x.id === obj.on);
+        hint(root, `Attached to ${parent ? (parent.kind === "Item" ? itemLabel(parent.item) : "a pillar") : "another item"}: it moves and turns with that one, and goes when `
+          + "that one is deleted. To attach it another way, delete it and place it again.");
+      } else {
+        rangeField(root, "Offset m", -32, 32, 0.1, () => o().offset, (v) => set("Offset", (x) => (x.offset = v)), 256);
+        rangeField(root, "Turn °", -180, 180, 1, () => o().turn ?? 0, (v) => set("Turn", (x) => { if (v) x.turn = Math.max(-360, Math.min(360, v)); else delete x.turn; }), 360);
+        rangeField(root, "Raise m", -8, 32, 0.1, () => o().raise ?? 0, (v) => set("Raise", (x) => { if (v) x.raise = Math.max(-64, Math.min(256, v)); else delete x.raise; }), 256);
+      }
     } else if (obj.kind === "Gate") {
       // (Start / finish for laps only on a closed track, as before.)
       const kinds = Object.keys(GATES).filter((k) => k !== "StartFinish" || editor.track.closed || obj.gate === "StartFinish");
@@ -1161,15 +1210,20 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
     buttonRow(root, [{ label: "Delete", onClick: removeObject(editor) }]);
     const placed = editor.placement(s.index)?.placed ?? true;
     if (obj.kind === "Item" && catalog && !entry) hint(root, `This item is not built: the game item "${obj.item}" is not one of the kinds here. Choose a kind for it.`);
-    else if (!placed && obj.kind !== "Gate") hint(root, obj.kind === "Item" ? "This item is not built: it stands in a gap." : "This gap has no length on the track.");
+    else if (!placed && obj.kind !== "Gate") hint(root, obj.kind === "Item" ? (obj.on ? "This item is not built: the item it is attached to is not built." : "This item is not built: it stands in a gap.") : "This gap has no length on the track.");
     hint(root, {
-      Item: `Click the item to select it, drag its marker to move it. It exports as the game's own item${entry ? ` (${entry.item.name})` : ""}, standing `
+      Item: obj.on ? `It exports as the game's own item${entry ? ` (${entry.item.name})` : ""}, where the item it is attached to puts it. Not every item takes the game's colour.`
+        : `Click the item to select it, drag its marker to move it. It exports as the game's own item${entry ? ` (${entry.item.name})` : ""}, standing `
         + "upright to the road's surface (also on banked and bent road), facing along the road unless turned. "
         + (entry?.family.onRoad === false
           ? "It may also stand beside the road: an offset past the road's edge puts it on the surface carried on flat. "
           : "It stays inside the driving surface and is not built in a gap. ")
-        + "The editor shows a stand-in of its rough size and colour, not the game's model; how it sits is best checked in game "
-        + "(Raise lifts or sinks it). Not every item takes the game's colour.",
+        + (entry && editor.library?.itemMesh(entry.item.name)
+          ? "The editor shows the game's model from your block library, as it stands at rest (Raise lifts or sinks it). "
+          : "The editor shows a stand-in of its size and colour, not the game's model; how it sits is best checked in game "
+            + "(Raise lifts or sinks it). ")
+        + "Not every item takes the game's colour. To attach another item to it, choose that item and point at this one: "
+        + "the new one snaps on as in the game (Q / E turn it, R takes its other end, Shift sets it on the surface instead).",
       Hole: "Drag the marker to move the hole along and across the road. It cuts through the road (and its boost marking) and "
         + "always stays inside the driving surface. Length runs along the road, width across it.",
       Gap: "Drag the marker to move the gap along the road. The road is left out over its whole width, with closed ends, "

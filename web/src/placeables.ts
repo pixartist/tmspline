@@ -5,8 +5,33 @@ import { loadItemCatalogJson } from "./core";
 
 /** An option of a kind (size, shape, motion, colour variant ...) with its values in the order they are listed. */
 export interface ItemAxis { key: string; label: string; values: { value: string; label: string }[] }
-/** One of the game's items: its name in the game and its value on each of its kind's options. */
-export interface CatalogItem { name: string; options: string[] }
+/**
+ * One of the game's items: its name in the game and its value on each of its kind's options; and how it stands on a
+ * road (as PlacedItems in the core places it), for the ghost while placing.
+ */
+export interface CatalogItem {
+  name: string;
+  options: string[];
+  /** Its extent in its own space: min and max X (across), Y (up), Z (along). */
+  box: [number, number, number, number, number, number];
+  /** The height in its own space that sits on the road. */
+  ground: number;
+  /** Its stand-in's colour while it has the game's Default colour (hex RGB). */
+  tint: string;
+  /** Degrees it is turned by when the object's turn is 0. */
+  turn?: number;
+  /** Placed by the middle of its box, not by its origin. */
+  centred?: boolean;
+  /** As wide whichever way it faces. */
+  round?: boolean;
+  /** The steps of the game's snap grid for it: level and up, in meters (0: none). */
+  grid?: [number, number];
+  /**
+   * Its magnets, where the game attaches other items to it: six numbers each, x, y, z in its own space, then yaw, pitch
+   * and roll in degrees of the way the magnet faces (see attach.ts).
+   */
+  magnets?: number[];
+}
 /** A kind of item, as the menu offers it: the game's items that are the same thing in other sizes, shapes or colours. */
 export interface ItemFamily {
   key: string;

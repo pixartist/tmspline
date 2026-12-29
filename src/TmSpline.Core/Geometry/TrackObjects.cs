@@ -145,9 +145,27 @@ public static class TrackObjects
         var total = rings[^1].Distance;
         var gaps = GapRanges(track, segmentStarts);
         var result = new List<ObjectPlacement>();
+        // Items attached to other items are where those are: on top of the item itself.
+        var attached = track.Objects.Any(o => o.On > 0)
+            ? PlacedItems.All(track, rings, segmentStarts).Where(p => p.Object.On > 0).ToDictionary(p => p.Object) : null;
         foreach (var o in track.Objects)
         {
             var d = CenterDistance(o, segmentStarts);
+            if (o.On > 0)
+            {
+                if (attached!.TryGetValue(o, out var item))
+                {
+                    var b = item.Item.Box;
+                    var top = item.Origin + Vec3d.Cross(item.Up, item.Forward).Normalized() * ((b.MinX + b.MaxX) / 2) + item.Up * b.MaxY + item.Forward * ((b.MinZ + b.MaxZ) / 2);
+                    result.Add(new ObjectPlacement(top, item.Up, item.Forward, d, 0, true));
+                }
+                else
+                {
+                    var (at, n) = SurfacePointBeyond(RingAt(rings, d), 0);
+                    result.Add(new ObjectPlacement(at, n, RingAt(rings, d).Tangent, d, 0, false));
+                }
+                continue;
+            }
             var across = 0.0;
             var placed = true;
             switch (o.Kind)

@@ -84,6 +84,8 @@ interface LibraryIndex {
   materials: string[]; textures?: Record<string, TextureEntry>;
   /** Per surface modifier: game material -> key of its replacement in textures ("PlatformGrass/PlatformTech"). */
   modifiers?: Record<string, Record<string, string>>; meshes: Record<string, MeshEntry>; blocks: Record<string, BlockEntry>;
+  /** The game's items a road can carry, by name: their model in the item's own space (X across, Y up, Z along). */
+  items?: Record<string, { mesh: { file: string } }>;
 }
 
 export const DIRECTIONS = ["North", "East", "South", "West"] as const;
@@ -120,6 +122,25 @@ const MATERIAL_LOOKS: [RegExp, number | null][] = [
 /** Materials drawn with a plain look even when they have a texture: helpers, and the "Off" borders (dark in game). */
 const UNTEXTURED = /^(Collision|Trigger|Invisible|Shadow|Occ)|FX|BordersOff/i;
 
+/**
+ * The light items' own materials (light shapes and tubes): in game they glow in the item's colour, which is not in
+ * their texture. Drawn as a glow of that colour.
+ */
+const SELF_LIT = /^Light(Shape|Tube)/;
+const GLOW: Record<ItemColor, number> = { Default: 0xfff2b0, White: 0xf2f2f2, Green: 0x3fc46e, Blue: 0x2e8fd6, Red: 0xe0393e, Black: 0x26272b };
+const glowMaterials = new Map<ItemColor, THREE.Material>();
+function glowMaterial(color: ItemColor): THREE.Material {
+  let m = glowMaterials.get(color);
+  if (!m) {
+    m = new THREE.MeshStandardMaterial({ color: GLOW[color], emissive: GLOW[color], emissiveIntensity: 0.55, roughness: 0.6, side: THREE.DoubleSide });
+    glowMaterials.set(color, m);
+  }
+  return m;
+}
+
+/** How much of an item's ghost is there (the rest shows what is behind it). */
+export const GHOST_OPACITY = 0.6;
+
 const lookOf = (name: string): number | null | undefined => MATERIAL_LOOKS.find(([re]) => re.test(name))?.[1];
 
 export class VanillaLibrary {
@@ -131,6 +152,7 @@ export class VanillaLibrary {
     this.names = Object.keys(index.blocks).sort((a, b) => a.localeCompare(b));
     const hidden = new THREE.MeshBasicMaterial({ visible: false });
     this.materials = index.materials.map((name) => {
+      if (SELF_LIT.test(name)) return glowMaterial("Default");
       const tex = index.textures?.[name];
       // "Off" borders are the unlit look of the light strips: dark in game, whatever their texture's white parts.
       if (tex?.texture && (index.format ?? 1) >= 2 && !UNTEXTURED.test(name))
@@ -186,6 +208,11 @@ export class VanillaLibrary {
 
   has(name: string): boolean {
     return name in this.index.blocks;
+  }
+
+  /** The mesh of one of the game's items (see geometry), or null when the library has no model of it. */
+  itemMesh(name: string): string | null {
+    return this.index.items?.[name]?.mesh.file ?? null;
   }
 
   /** The clips of a block: those of its variant, or of the "column below" variant when a column stands under it. */
@@ -302,6 +329,7 @@ export class VanillaLibrary {
     if (!list) {
       list = this.index.materials.map((m, i) => {
         const key = swaps?.[m] ?? m;
+        if (SELF_LIT.test(key)) return glowMaterial(color);
         const tex = this.textureOf(key);
         // Not the materials drawn plain on purpose (the dark unlit borders, helpers).
         const painted = shade >= 0 && !UNTEXTURED.test(m) ? tex?.colors?.[shade] : null;
@@ -309,6 +337,27 @@ export class VanillaLibrary {
         return key !== m && tex ? texturedMaterial(key, tex, this.textureCache) : this.materials[i];
       });
       this.modifiedMaterials.set(cacheKey, list);
+    }
+    return list;
+  }
+
+  private readonly ghosts = new Map<ItemColor, THREE.Material[]>();
+
+  /** The materials of an item in a colour (as materialsOf), seen through: for the ghost of an item about to be placed. */
+  ghostMaterials(color: ItemColor): THREE.Material[] {
+    let list = this.ghosts.get(color);
+    if (!list) {
+      list = this.materialsOf("", undefined, color).map((m) => {
+        if (!m.visible) return m;
+        const ghost = m.clone();
+        // (A clone does not take these along: the projected textures need them.)
+        ghost.onBeforeCompile = m.onBeforeCompile;
+        ghost.customProgramCacheKey = m.customProgramCacheKey;
+        ghost.transparent = true;
+        ghost.opacity = m.opacity * GHOST_OPACITY;
+        return ghost;
+      });
+      this.ghosts.set(color, list);
     }
     return list;
   }

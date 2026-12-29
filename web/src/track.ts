@@ -278,6 +278,16 @@ export interface TrackObject {
   turn?: number;
   /** Items: lifted off the road along its normal, meters. */
   raise?: number;
+  /** Items that others are attached to: a number of its own in the track, which `on` names. */
+  id?: number;
+  /**
+   * Items attached to another item: that item's `id`. An attached item does not go by segment, offset, turn and raise:
+   * it is where the other item is, moved by `pos` (meters) and turned by `rot` (a quaternion x, y, z, w) in that item's
+   * own space (X across, Y up, Z along). It moves with the other item and goes when that is removed.
+   */
+  on?: number;
+  pos?: Vec3;
+  rot?: [number, number, number, number];
 }
 
 export function newObject(kind: TrackObjectKind, segment: number, at: number, offset: number, item = "ObstaclePillar2m"): TrackObject {
@@ -456,7 +466,23 @@ export function syncSegments(t: Track): void {
     t.segments.push(last ? { ...last } : defaultSegment());
   }
   t.segments.length = n;
+  // Attached items are where the item is that they are attached to.
+  if (t.objects.some((o) => o.on)) {
+    const byId = new Map(t.objects.filter((o) => o.id).map((o) => [o.id!, o]));
+    for (const o of t.objects) {
+      let root = o;
+      for (let hops = 0; root.on && byId.has(root.on) && hops < 64; hops++) root = byId.get(root.on)!;
+      if (root !== o && !root.on) { o.segment = root.segment; o.at = root.at; }
+    }
+  }
   t.objects = t.objects.filter((o) => o.segment >= 0 && o.segment < n);
+  // ... and go with it (also those attached to them).
+  for (let gone = true; gone && t.objects.some((o) => o.on);) {
+    const ids = new Set(t.objects.map((o) => o.id).filter(Boolean));
+    const kept = t.objects.filter((o) => !o.on || ids.has(o.on));
+    gone = kept.length < t.objects.length;
+    t.objects = kept;
+  }
   // Borders are set on the points: a segment has them when either end does.
   t.segments.forEach((s, i) => (s.borders = !!t.points[i]?.borders || !!t.points[(i + 1) % t.points.length]?.borders));
 }

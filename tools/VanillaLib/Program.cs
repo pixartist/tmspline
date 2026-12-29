@@ -9,7 +9,8 @@ using GBX.NET.LZO;
 
 // Converts vanilla block meshes extracted with Openplanet (GameData\Stadium\GameCtnBlockInfo + Media\Prefab) into a mesh
 // library for the editor's preview: index.json (blocks, their size in grid units and a mesh per ground/air variant) and
-// one .bin per distinct mesh (Float32 positions, then Uint32 indices, per material group).
+// one .bin per distinct mesh (Float32 positions, then Uint32 indices, per material group). The game's items a road can
+// carry (the catalogue in TmSpline.Core) go into the same library, each as one mesh in the item's own space.
 //
 // LOCAL USE ONLY: the output is Nadeo's game data. It goes to artifacts/vanilla (ignored by Docker builds) and is served
 // to the editor by the development server only. Never commit, upload or redistribute it.
@@ -119,6 +120,43 @@ Parallel.ForEach(files, new ParallelOptions { MaxDegreeOfParallelism = Environme
     if (n % 200 == 0) Console.WriteLine($"  {n}/{files.Count}");
 });
 
+// ---- Items --------------------------------------------------------------------------------------------------------
+// The game's items are not files of their own (the game keeps them in its catalogue), so the TMSpline plugin asks the
+// game which file each item's model is, and the app writes the answers to item-files.json in the output folder (item
+// name -> game path). An item the game did not name is looked for as the prefab of its own name in the item prefab
+// folders; where no such file is on disk, the likely paths go to guessed-files.txt, which the plugin tries.
+var itemNames = TmSpline.Core.Model.PlaceableItems.Families.SelectMany(f => f.Items).Select(i => i.Name)
+    .Where(n => n.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToList();
+var itemFiles = ItemFiles(Path.Combine(outDir, "item-files.json"));
+var itemPrefabs = Path.Combine(extract, "GameData", "Stadium", "Media", "Prefab", "Items");
+var itemFolders = Directory.Exists(itemPrefabs) ? Directory.GetDirectories(itemPrefabs).Select(d => Path.GetFileName(d)!).ToArray() : [];
+var items = new ConcurrentDictionary<string, ItemInfo>();
+var guessedFiles = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+var itemsUnplaced = 0;
+Parallel.ForEach(itemNames, new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, name =>
+{
+    try
+    {
+        var file = itemFiles.TryGetValue(name, out var gamePath) ? Path.GetFullPath(Path.Combine(extract, gamePath)) : null;
+        if (file is null)
+        {
+            var guesses = ItemPrefabGuesses(name).ToList();
+            file = guesses.FirstOrDefault(OnDisk);
+            if (file is null)
+            {
+                foreach (var g in guesses) guessedFiles.TryAdd(g, 0);
+                Interlocked.Increment(ref itemsUnplaced);
+                return;
+            }
+        }
+        var builder = new MeshBuilder();
+        AddModel(builder, null, file, file, 0, Matrix4x4.Identity, 0);
+        if (!builder.IsEmpty) items[name] = new ItemInfo(Save(builder));
+    }
+    catch (Exception ex) { failed.Add($"item {name}: {ex.GetType().Name} {ex.Message}"); }
+});
+Console.WriteLine($"Items: {items.Count} of {itemNames.Count} converted ({itemFiles.Count} named by the game, {itemsUnplaced} without a file)");
+
 var materialList = materials.OrderBy(m => m.Value).Select(m => m.Key).ToList();
 
 // Surface modifiers (PlatformGrass, ...): a remap folder plus a game skin listing the materials it replaces. The
@@ -186,17 +224,136 @@ var index = new
     Modifiers = remaps,
     Meshes = meshes.Values.OrderBy(m => m.File).ToDictionary(m => m.File, m => new { m.Groups, Bounds = new[] { m.Min, m.Max } }),
     Blocks = blocks.OrderBy(b => b.Key).ToDictionary(b => b.Key, b => b.Value),
+    // The game's items a road can carry, by name: their mesh in the item's own space (X across, Y up, Z along).
+    Items = items.OrderBy(i => i.Key).ToDictionary(i => i.Key, i => i.Value),
 };
 var json = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, DictionaryKeyPolicy = null };
 File.WriteAllText(Path.Combine(outDir, "index.json"), JsonSerializer.Serialize(index, json));
 Console.WriteLine($"LOD {lodRequest}; models by number of detail levels: {string.Join(", ", lodStats.OrderBy(x => x.Key).Select(x => $"{x.Key}: {x.Value}"))}; "
     + $"{meshes.Values.Sum(m => m.Groups.Sum(g => (long)g.I)) / 3:N0} triangles in all meshes");
-Console.WriteLine($"Wrote {outDir}: {blocks.Count} blocks, {meshes.Count} meshes, {materialList.Count} materials, {failed.Count} failed");
+Console.WriteLine($"Wrote {outDir}: {blocks.Count} blocks, {items.Count} items, {meshes.Count} meshes, {materialList.Count} materials, {failed.Count} failed");
 foreach (var f in failed.Take(30)) Console.WriteLine("  " + f);
 // The TMSpline server hands this list to the TMSpline Openplanet plugin (tools/OpenplanetPlugin), which extracts them.
 File.WriteAllLines(Path.Combine(outDir, "missing-files.txt"), missingFiles.Keys.Order());
 Console.WriteLine($"  {missingFiles.Count} referenced files are missing (missing-files.txt)");
+// Paths an item's model may be at (tried by the plugin; most of them are not in the game).
+File.WriteAllLines(Path.Combine(outDir, "guessed-files.txt"), guessedFiles.Keys.Order());
+// Each converted item's measured extent beside the one the catalogue places and draws it by: a line marked "!" is a
+// box to correct in PlaceableItems (the stand-in and where the export sets the item down go by it).
+{
+    var catalogue = TmSpline.Core.Model.PlaceableItems.Families.SelectMany(f => f.Items).ToDictionary(i => i.Name);
+    string F(double v) => v.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+    var lines = new List<string> { "  name | measured x, y, z (min..max) | catalogue x, y, z | off by (m)" };
+    var off = 0;
+    foreach (var (name, info) in items.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+    {
+        var m = meshes[info.Mesh.File];
+        var b = catalogue[name].Box;
+        double[] measured = [m.Min[0], m.Max[0], m.Min[1], m.Max[1], m.Min[2], m.Max[2]];
+        double[] listed = [b.MinX, b.MaxX, b.MinY, b.MaxY, b.MinZ, b.MaxZ];
+        var worst = measured.Zip(listed, (x, y) => Math.Abs(x - y)).Max();
+        if (worst > 0.25) off++;
+        string Box(double[] v) => $"{F(v[0])}..{F(v[1])}, {F(v[2])}..{F(v[3])}, {F(v[4])}..{F(v[5])}";
+        lines.Add($"{(worst > 0.25 ? "!" : " ")} {name} | {Box(measured)} | {Box(listed)} | {F(worst)}");
+    }
+    File.WriteAllLines(Path.Combine(outDir, "item-sizes.txt"), lines);
+    // The same measurements as the catalogue's table: with every item converted, this file is
+    // src/TmSpline.Core/Model/PlaceableItemBoxes.cs (copy it there when the game's items change).
+    if (items.Count == catalogue.Count)
+    {
+        var table = new List<string>
+        {
+            "namespace TmSpline.Core.Model;", "",
+            "public static partial class PlaceableItems", "{",
+            "    /// <summary>",
+            "    /// The extent of each item's model in the game, in the item's own space (min and max X, Y, Z in meters): measured",
+            "    /// on the game's models by tools/VanillaLib, which writes this file (item-boxes.cs beside the block library).",
+            "    /// Moving items are measured as they stand at rest.",
+            "    /// </summary>",
+            "    private static readonly Dictionary<string, ItemBox> Measured = new(StringComparer.Ordinal)", "    {",
+        };
+        foreach (var (name, info) in items.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        {
+            var m = meshes[info.Mesh.File];
+            string R(float v) => F(Math.Round(v, 2) + 0.0);
+            table.Add($"        [\"{name}\"] = new({R(m.Min[0])}, {R(m.Max[0])}, {R(m.Min[1])}, {R(m.Max[1])}, {R(m.Min[2])}, {R(m.Max[2])}),");
+        }
+        table.AddRange(["    };", "}"]);
+        File.WriteAllLines(Path.Combine(outDir, "item-boxes.cs"), table);
+
+        // How the game snaps each item (item-placement.json, read from the game by the plugin), as the catalogue's table:
+        // src/TmSpline.Core/Model/PlaceableItemSnaps.cs (copy it there when the game's items change).
+        var placementPath = Path.Combine(outDir, "item-placement.json");
+        if (File.Exists(placementPath))
+        {
+            using var placement = System.Text.Json.JsonDocument.Parse(File.ReadAllText(placementPath));
+            var snaps = new List<string>
+            {
+                "namespace TmSpline.Core.Model;", "",
+                "public static partial class PlaceableItems", "{",
+                "    /// <summary>",
+                "    /// How the game snaps each item while it is placed, as the game holds it (read from the game by the Openplanet",
+                "    /// plugin; tools/VanillaLib writes this file, item-snaps.cs beside the block library): the steps of its snap",
+                "    /// grid (level, up) and its magnets, six numbers each: position x, y, z in the item's own space (meters), then",
+                "    /// yaw, pitch, roll (degrees) of the way it faces.",
+                "    /// </summary>",
+                "    private static readonly Dictionary<string, ItemSnap> Snaps = new(StringComparer.Ordinal)", "    {",
+            };
+            string R(double v) => F(Math.Round(v, 3) + 0.0);
+            foreach (var entry in placement.RootElement.EnumerateObject().OrderBy(e => e.Name, StringComparer.Ordinal))
+            {
+                if (!catalogue.ContainsKey(entry.Name)) continue;
+                double Step(string key) => entry.Value.TryGetProperty(key, out var g) && g.ValueKind == System.Text.Json.JsonValueKind.Array && g.GetArrayLength() > 0
+                    && g[0].ValueKind == System.Text.Json.JsonValueKind.Number ? Math.Max(0, g[0].GetDouble()) : 0;
+                var magnets = new List<string>();
+                if (entry.Value.TryGetProperty("magnets", out var list) && list.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    foreach (var m in list.EnumerateArray())
+                    {
+                        if (m.ValueKind != System.Text.Json.JsonValueKind.Array || m.GetArrayLength() != 6 || m.EnumerateArray().Any(v => v.ValueKind != System.Text.Json.JsonValueKind.Number)) continue;
+                        var text = string.Join(", ", m.EnumerateArray().Select(v => R(v.GetDouble())));
+                        if (!magnets.Contains(text)) magnets.Add(text);
+                    }
+                if (Step("gridH") == 0 && Step("gridV") == 0 && magnets.Count == 0) continue;
+                snaps.Add($"        [\"{entry.Name}\"] = new({R(Step("gridH"))}, {R(Step("gridV"))}, [{string.Join(",  ", magnets)}]),");
+            }
+            snaps.AddRange(["    };", "}"]);
+            File.WriteAllLines(Path.Combine(outDir, "item-snaps.cs"), snaps);
+        }
+    }
+    if (items.Count > 0) Console.WriteLine($"  {off} of {items.Count} items measure differently from the catalogue (item-sizes.txt)");
+}
+
+if (guessedFiles.Count > 0) Console.WriteLine($"  {guessedFiles.Count} paths guessed for {itemsUnplaced} items without a file (guessed-files.txt)");
 foreach (var (type, n) in skipped.OrderByDescending(x => x.Value).Take(15)) Console.WriteLine($"  skipped: {n} x {type}");
+
+/// <summary>A file that is there and not empty (failed extractions leave empty files).</summary>
+static bool OnDisk(string path) => File.Exists(path) && new FileInfo(path).Length > 0;
+
+/// <summary>item-files.json: item name -> the game path of its model ("GameData/..."), as the plugin read it from the game.</summary>
+static Dictionary<string, string> ItemFiles(string path)
+{
+    try
+    {
+        return File.Exists(path)
+            ? JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path)) ?? new()
+            : new();
+    }
+    catch (JsonException) { return new(); }
+}
+
+/// <summary>
+/// Where the prefab of an item's own name may be: in the item prefab folders that begin like the name (those on disk, and
+/// the name's own beginnings: "ObstacleTurnstile8mTriple" in Obstacle and ObstacleTurnstile).
+/// </summary>
+IEnumerable<string> ItemPrefabGuesses(string name)
+{
+    var words = System.Text.RegularExpressions.Regex.Matches(name, "[A-Z][a-z]+").Select(m => m.Value).ToList();
+    var beginnings = Enumerable.Range(1, Math.Min(words.Count, 3)).Select(n => string.Concat(words.Take(n)))
+        .Where(b => name.StartsWith(b, StringComparison.Ordinal));
+    var folders = itemFolders.Where(f => words.Count > 0 && f.StartsWith(words[0], StringComparison.OrdinalIgnoreCase))
+        .Concat(beginnings).Distinct(StringComparer.OrdinalIgnoreCase);
+    return folders.Select(f => Path.Combine(itemPrefabs, f, name + ".Prefab.Gbx"));
+}
 
 /// <summary>
 /// The game stores catalog icons bottom-up (like its raw icons): upright, checkpoint gates hung below the road and walls
@@ -374,6 +531,17 @@ void AddModel(MeshBuilder b, object? embedded, string? refPath, string ownerPath
             break;
         case CPlugSolid2Model solid:
             AddSolid(b, solid, m, path, level);
+            break;
+        // Items: the model an item definition names, a custom item's static object, the first of an item's variants.
+        case GBX.NET.Engines.GameData.CGameItemModel item:
+            AddModel(b, item.EntityModel, RefPath(item, "EntityModel", path, level), path, level, m, depth + 1);
+            break;
+        case GBX.NET.Engines.GameData.CGameCommonItemEntityModel common:
+            AddModel(b, common.StaticObject, RefPath(common, "StaticObject", path, level), path, level, m, depth + 1);
+            break;
+        case GBX.NET.Engines.Meta.NPlugItem_SVariantList list:
+            if (list.Variants?.FirstOrDefault() is { } first)
+                AddModel(b, first.EntityModel, RefPath(first, "EntityModel", path, level), path, level, m, depth + 1);
             break;
         case null:
             break;
@@ -648,6 +816,8 @@ record VariantInfo(int[] Size, int[][] Units, MeshRef? Mesh, PillarInfo[]? Pilla
 /// <param name="AirPillar">The air variant used when a column stands below the block (null: same as Air).</param>
 record BlockInfo(string Folder, VariantInfo? Ground, VariantInfo? Air, string? Icon, string Page, int Catalog, bool Pillar, string? Modifier,
     VariantInfo? AirPillar, VariantInfo? GroundPillar, string? DefaultColor);
+/// <summary>One of the game's items: its model as one mesh in the item's own space (X across, Y up, Z along; metres).</summary>
+record ItemInfo(MeshRef Mesh);
 record Group(int M, int V, int I);
 record MeshInfo(string File, Group[] Groups, float[] Min, float[] Max);
 

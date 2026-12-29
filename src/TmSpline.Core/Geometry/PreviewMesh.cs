@@ -104,6 +104,22 @@ public static class PreviewMesh
             w.Write((float)p.Across);
             w.Write(p.Placed ? 1 : 0);
         }
+        // The game's items the export places: which object each is, the item's name, and where its model stands (origin,
+        // its +Z along, its +Y up), so the editor can draw the game's own model in the stand-in's place.
+        var placedItems = rings.Count >= 2 ? PlacedItems.All(track, rings, segmentStarts).ToList() : new List<PlacedItems.Placed>();
+        w.Write(placedItems.Count);
+        foreach (var p in placedItems)
+        {
+            w.Write(track.Objects.IndexOf(p.Object));
+            var bytes = Encoding.UTF8.GetBytes(p.Item.Name);
+            w.Write(bytes.Length);
+            w.Write(bytes);
+            w.Write(new byte[(4 - bytes.Length % 4) % 4]);
+            foreach (var v in new[] { p.Origin, p.Forward, p.Up })
+            {
+                w.Write((float)v.X); w.Write((float)v.Y); w.Write((float)v.Z);
+            }
+        }
         w.Flush();
         return stream.ToArray();
     }
