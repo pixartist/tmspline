@@ -55,12 +55,16 @@ public sealed partial class ExportService
     private readonly SemaphoreSlim _slots;
     private readonly string _workDir;
     private readonly string _templatePath;
+    /// <summary>The block library's index (Vanilla:Dir), where the blocks' sizes come from for the own terrain; null: no library configured.</summary>
+    private readonly string? _blockIndex;
     private int _waiting;
 
-    public ExportService(IOptions<ExportSettings> options, IHostEnvironment env, ILogger<ExportService> logger)
+    public ExportService(IOptions<ExportSettings> options, IHostEnvironment env, ILogger<ExportService> logger, IConfiguration configuration)
     {
         _settings = options.Value;
         _logger = logger;
+        if (configuration["Vanilla:Dir"] is { Length: > 0 } vanillaDir)
+            _blockIndex = Path.Combine(Path.GetFullPath(vanillaDir, env.ContentRootPath), "index.json");
         _workDir = Path.GetFullPath(Path.Combine(env.ContentRootPath, _settings.WorkDir));
         _templatePath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, _settings.TemplatePath));
         Directory.CreateDirectory(_workDir);
@@ -285,8 +289,8 @@ public sealed partial class ExportService
                 Quality = request.Quality ?? MeshQualities.Default,
             }, userDir, _importer, template, output, s => _logger.LogDebug("[{Job}] {Message}", jobId, s), ct);
 
-            _logger.LogInformation("[{Job}] Exported '{Name}': {Items} items, {Length:0} m in {Seconds:0.0} s",
-                jobId, name, result.ItemCount, result.Length, (DateTime.UtcNow - started).TotalSeconds);
+            _logger.LogInformation("[{Job}] Exported '{Name}': {Items} items, {Length:0} m in {Seconds:0.0} s (roads {Roads:0.0} s, terrain {Terrain:0.0} s, importer {Import:0.0} s)",
+                jobId, name, result.ItemCount, result.Length, (DateTime.UtcNow - started).TotalSeconds, result.RoadSeconds, result.TerrainSeconds, result.ImportSeconds);
             return new ExportedMap(output.ToArray(), TrackExporter.SafeName(name) + ".Map.Gbx", result);
         }
         catch (ImporterException e)
@@ -409,6 +413,9 @@ public sealed partial class ExportService
         }
 
         var map = TrackJson.ToMap(dto);
+        // The own terrain keeps out of the blocks: which grid units each takes up is in the block library (if there is
+        // one; without it each block counts as one unit).
+        if (map.Terrain is not null && map.Blocks.Count > 0 && _blockIndex is not null) BlockShapes.Load(_blockIndex)?.Apply(map);
         var length = map.Tracks.Sum(t => TrackSampler.Sample(t).LastOrDefault()?.Distance ?? 0);
         if (length > _settings.MaxLengthMeters)
             throw new ExportRejectedException($"The tracks are too long ({length:0} m, max {_settings.MaxLengthMeters:0} m in all)");

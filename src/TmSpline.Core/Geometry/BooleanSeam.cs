@@ -1456,7 +1456,8 @@ public static class BooleanSeam
     }
 
     /// <summary>Embankments: their slope (metres out per metre down), the most they fill (metres; deeper: a bridge, left alone), the edge's anchor under the top of the land's contact on the road's side (metres).</summary>
-    private const float EmbankSlope = 1.5f, MaxFill = 10, EmbankAnchor = 0.3f, EdgeAnchor = 0f, Berm = 0.25f, UnderSlab = 0.6f;
+    internal const float MaxFill = 10;
+    private const float EmbankSlope = 1.5f, EmbankAnchor = 0.3f, EdgeAnchor = 0f, Berm = 0.25f, UnderSlab = 0.6f;
     /// <summary>A fill's shoulder: how far it carries the road's surface on before rounding into the slope (metres; the owner's profile).</summary>
     private const float FillShoulder = 1;
     /// <summary>How far before and after the corner between a fill's shoulder and its face the rounding runs (metres).</summary>
@@ -1483,7 +1484,7 @@ public static class BooleanSeam
     /// <summary>How far a fill's bottom reaches down to the lowest ground under the road only where it banks less than this (the edges' height apart over their distance; about 30 degrees).</summary>
     private const float LevelBank = 0.5f;
     /// <summary>How deep the Dam fill profile reaches down to the ground at most (metres).</summary>
-    private const float MaxDam = 300;
+    internal const float MaxDam = 300;
     /// <summary>
     /// Steep banking's high edge (see HighEdgeTop): from about 45 degrees; the free space's start over the curb's top; the
     /// fill's crest over the higher of the curb's top corners and out past the outer one (metres).

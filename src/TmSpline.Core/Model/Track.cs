@@ -241,13 +241,13 @@ public sealed class TrackSegment
     public ItemColor SignColor { get; set; }
 
     /// <summary>
-    /// How own terrain that rises beside this segment is cut back (boolean terrain): a slope from the edge, or straight up
+    /// How own terrain that rises beside this segment is cut back: a slope from the edge, or straight up
     /// beside the road like a tunnel's walls. Blended over the joints between segments; see BooleanSeam.CutProfileAt.
     /// </summary>
     public CutProfile CutProfile { get; set; }
 
     /// <summary>
-    /// How own terrain lower than this segment is filled up to it (boolean terrain): an embankment where the ground is
+    /// How own terrain lower than this segment is filled up to it: an embankment where the ground is
     /// near (deeper: a bridge, its ends abutments), a dam down to the ground however deep, or nothing (a bridge).
     /// Blended over the joints between segments; see BooleanSeam.FillDepthAt.
     /// </summary>
@@ -268,7 +268,7 @@ public enum FillProfile
 /// <summary>How own terrain rising beside a road is cut back (TrackSegment.CutProfile).</summary>
 public enum CutProfile
 {
-    /// <summary>A cutting sloping up from the edge (1:1.5): a smooth transition into the land.</summary>
+    /// <summary>A cutting sloping up from the edge: a smooth transition into the land.</summary>
     Slope,
     /// <summary>No cutting: the land rises straight up beside the road (the free space's walls), as in a tunnel.</summary>
     Wall,
@@ -455,6 +455,14 @@ public sealed class VanillaBlock
 
     /// <summary>The block's colour (Default: the game's own look, e.g. wooden road columns).</summary>
     public ItemColor Color { get; set; }
+
+    /// <summary>
+    /// The grid units the block takes up, as it is modelled (cells x, levels y, cells z from its origin corner), and its
+    /// footprint in cells; null: not known (one unit), none: a column. From the block library (BlockShapes), not saved:
+    /// the own terrain is kept out of them.
+    /// </summary>
+    public IReadOnlyList<(int X, int Y, int Z)>? Units { get; set; }
+    public (int X, int Z) Footprint { get; set; } = (1, 1);
 }
 
 /// <summary>

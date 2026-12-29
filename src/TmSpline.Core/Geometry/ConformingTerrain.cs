@@ -1,4 +1,6 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using TmSpline.Core.Model;
 
 namespace TmSpline.Core.Geometry;
@@ -27,6 +29,18 @@ namespace TmSpline.Core.Geometry;
 /// The cut starts at the road's sides as seen from above: its edges, or where a sausage bulges out over them.
 /// What stands beside a road over its side's level in a strip thinner than Thin (a ridge the road runs along, a
 /// tunnel's wall with the hillside falling away behind it) goes too.</item>
+/// <item>A segment's profiles (TrackSegment.CutProfile, FillProfile; blended over the joints as BooleanSeam does):
+/// Wall: the land is not drawn down to the road's edges, and the open cut has no verge and no slope: it is cleared
+/// over the road only, so the land stands upright at the road's sides. Fill: how far under an edge the ground may lie and still be drawn up to it
+/// (Embankment 10 m, None 0: a bridge at any height). Dam: a bank of its own under the road: whatever lies under a
+/// slope falling from any place on the road's edges (DamSlope, all round: a cone under each place) is land, and what
+/// lies under the driving surface between them. It ends where the profile does, half way through the joint, in the
+/// slope falling from the road's line across there. No rule by cross-sections: far from a road in a curve those
+/// cross one another.</item>
+/// <item>The game's blocks: the land keeps out of the grid units they take up (not their columns'), a little more to
+/// the sides and above, rounded. Under thin cover the land over a block goes too, with the roads' verge and slope
+/// round it; under thick cover the block stays in a hollow of its own. No seam: the land does not meet a block's own
+/// mesh anywhere, it only stays clear of it.</item>
 /// </list>
 /// The cross-sections between two rings are taken in the planes between the rings' own (all through the line the two
 /// planes meet in), so a point on an edge piece is exactly a corner of its cross-section.
@@ -45,6 +59,8 @@ internal sealed class ConformingTerrain
     private const double Shoulder = 12;
     /// <summary>Ground this far under an edge: a bridge (not drawn up), fading in between.</summary>
     private const double FillFrom = 6, FillTo = 10;
+    /// <summary>A dam (FillProfile.Dam): a bank under the road, falling from its edges by a metre in DamSlope metres out, down to the ground or this far under the edge.</summary>
+    private const double DamMost = 100, DamSlope = 1.5;
     /// <summary>Ground this far over an edge: a tunnel (not drawn down).</summary>
     private const double CutFrom = 6, CutTo = 10;
     /// <summary>Land this close under a road is drawn up to it, fading out to the second.</summary>
@@ -73,6 +89,14 @@ internal sealed class ConformingTerrain
     private const double Seam = 0.5;
     /// <summary>The land is meshed this far beyond the grid's edge and cut back to it.</summary>
     private const double Rim = 16;
+    /// <summary>Game blocks: the land keeps this far from their grid units to the sides and above (rounded by as much), and lies this far under their floor.</summary>
+    private const double BlockRound = 2, BlockDrop = 0.25;
+    /// <summary>Land less than the first over a block's free space goes up to the sky (an open cut: a verge of BlockRound, then the roads' slope); with more than the second the block stays in a hollow of its own.</summary>
+    private const double BlockOpenFrom = 3, BlockOpenTo = 7;
+    /// <summary>How far from a block's units its free space may reach, level.</summary>
+    private const double BoxReach = BlockRound + CutReach + Lip + 1;
+    /// <summary>Places across a block's box, each way, where the cover over it is looked at.</summary>
+    private const int Lattice = 5;
 
     /// <summary>How far the land's triangles may lie off its surface near the roads and far from them, and the largest they get there (the radius of the ball round one), metres.</summary>
     private static readonly double NearDistance = Setting("TMSPLINE_CONFORM_NEAR", 0.3), FarDistance = Setting("TMSPLINE_CONFORM_FAR", 1.5);
@@ -95,10 +119,14 @@ internal sealed class ConformingTerrain
         /// crown, a sausage, a tube driven on its outside) is the driving surface itself pushed out along its own normals, by nothing at the edges: curled past half a turn
         /// such a road bulges out beyond its edges, and a vault over the line between them lay inside it.</summary>
         public Vec3d[][] Outline = [];
+        /// <summary>The outlines again, a coordinate at a time, each row filled up with zeros to a whole number of fours (Cross takes four points at once).</summary>
+        public double[][] Px = [], Py = [], Pz = [];
         /// <summary>Per ring pair and outline point: how far the next ring's point lies before this ring's plane, and this ring's behind the next's.</summary>
         public double[][] A = [], B = [];
         /// <summary>Per ring: how much the land is drawn to the left and the right edge there (a bridge, a tunnel: 0); how far along the road from its nearer end (a closed road: far).</summary>
         public double[] PullLeft = [], PullRight = [], FromEnd = [];
+        /// <summary>Per ring, by the segments' profiles: how much of a wall the cut is (0: a slope, 1: upright as a tunnel's), how far under an edge the ground may lie and still be drawn up to it (0 to FillTo), and how much of a dam is under the road (0 to 1).</summary>
+        public double[] Wall = [], Fill = [], Dam = [];
         /// <summary>Per ring: how open a cut is at the left and the right edge (1: open; 0: a tunnel, or a road not lying level enough for the question).</summary>
         public double[] OpenLeft = [], OpenRight = [];
         /// <summary>Per ring: how level the road lies across, driven on from above (1; 0: on its side, upside down).</summary>
@@ -112,15 +140,31 @@ internal sealed class ConformingTerrain
         public List<(double D0, double D1, double S0, double S1)> Holes = [];
     }
 
-    /// <summary>A straight piece the ground is shifted to: from A along AB (Inv: 1 / AB squared), the ground's field at its two ends.</summary>
+    /// <summary>A straight piece the ground is shifted to: from A along AB (Inv: 1 / AB squared), the ground's field at its two ends; the road's wall and fill
+    /// profiles there (Run.Wall, Run.Fill).</summary>
     private struct Piece
     {
         public Vec3d A, AB;
-        public double Inv, Length, Da, Db;
+        public double Inv, Length, Da, Db, Wa, Wb, Fa, Fb;
     }
 
+    /// <summary>A straight piece of a dammed road's edge (or of its line across where the dam ends) that a bank falls from: its two ends.</summary>
+    private readonly record struct Bank(Vec3d A, Vec3d B);
+
     /// <summary>A ring pair of a run that may matter in a plan square, between two heights.</summary>
-    private readonly record struct Ref(int Run, int K, double Lo, double Hi);
+    private readonly record struct Ref(int Run, int K, double Lo, double Hi, int Pair);
+
+    /// <summary>
+    /// A ring pair's two planes, all pairs in one row: most of the pairs in a square's list are not the one a point
+    /// lies between, and that is settled here, without going to the road's own lists.
+    /// </summary>
+    private struct Planes
+    {
+        public Vec3d O0, T0, O1, T1;
+        /// <summary>The first or last pair of an open road: its cross-section goes on a little beyond the end.</summary>
+        public bool First, Last;
+    }
+    private Planes[] planes = [];
 
     /// <summary>A point seen in the cross-section of the road it lies in.</summary>
     private struct Section
@@ -143,9 +187,25 @@ internal sealed class ConformingTerrain
         public double BackUp;
     }
 
+    /// <summary>
+    /// A box the land is kept out of (grid units of a game block, one over the other): its middle, its three ways (Y: its
+    /// up) and half its size along each. Open: how open the land over it is (1: cut open to the sky, 0: a hollow) at
+    /// Lattice x Lattice places across it; null: a block not standing upright, a hollow.
+    /// </summary>
+    private sealed class Box
+    {
+        public Vec3d C, X, Y, Z;
+        public double Hx, Hy, Hz;
+        public double[]? Open;
+    }
+
     private readonly List<Run> runs = [];
     private readonly List<Piece> pieces = [];
+    private readonly List<Box> boxes = [];
+    private readonly List<Bank> banks = [];
+    private int[]?[] bankCells = [];
     private int[]?[] pieceCells = [];
+    private int[]?[] boxCells = [];
     private Ref[]?[] slabCells = [];
     private int columns, rows;
     private double x0, z0, x1, z1, bottom;
@@ -162,8 +222,11 @@ internal sealed class ConformingTerrain
 
     private double Ground(in Vec3d p) => ground(new Vector3((float)p.X, (float)p.Y, (float)p.Z));
 
-    /// <summary>How much the land is drawn to an edge the ground's field is d at (over it +, under it -).</summary>
-    private static double Pull(double d) => d >= 0 ? 1 - Smooth(FillFrom, FillTo, d) : 1 - Smooth(CutFrom, CutTo, -d);
+    /// <summary>How much the land is drawn to an edge the ground's field is d at (over it +: filled up to it, under it -: cut down to it), by the road's profiles there (Run.Wall, Run.Fill).</summary>
+    private static double Pull(double d, double wall, double fill) => d >= 0 ? Filled(d, fill) : (1 - wall) * (1 - Smooth(CutFrom, CutTo, -d));
+
+    /// <summary>How much land `depth` under a road is drawn up to it where fills may be `fill` deep (Run.Fill): all of it, fading out over the last 4 tenths (an embankment's 10: from FillFrom to FillTo).</summary>
+    private static double Filled(double depth, double fill) => fill < 1e-3 ? 0 : 1 - Smooth(fill * (FillFrom / FillTo), fill, depth);
 
     // ------------------------------------------------------------------------------------------------- the roads
 
@@ -183,7 +246,8 @@ internal sealed class ConformingTerrain
             // A road is left out in its gaps: each stretch between them is a road of its own, with two open ends, and
             // the land under a gap is the ground as it lies. (A closed road's stretch after its last gap runs on into
             // the one before its first.)
-            var holes = TrackObjects.Holes(track, whole, TrackSampler.SegmentStarts(track)).Select(h => (h.MinD, h.MaxD, h.MinS, h.MaxS)).ToList();
+            var starts = TrackSampler.SegmentStarts(track);
+            var holes = TrackObjects.Holes(track, whole, starts).Select(h => (h.MinD, h.MaxD, h.MinS, h.MaxS)).ToList();
             var stretches = BooleanSeam.SplitAtGaps(track, whole, r => r.Distance);
             if (stretches.Count > 1 && track.Closed && (whole[0].Position - whole[^1].Position).Length < 1e-3
                 && stretches[0][0].Distance == whole[0].Distance && stretches[^1][^1].Distance == whole[^1].Distance)
@@ -195,7 +259,7 @@ internal sealed class ConformingTerrain
             {
             var n = rings.Count;
             var run = new Run { Count = n, Deck = deck, Vault = vault, O = new Vec3d[n], T = new Vec3d[n], X = new Vec3d[n], Sign = new double[n], Outline = new Vec3d[n][],
-                PullLeft = new double[n], PullRight = new double[n], FromEnd = new double[n], OpenLeft = new double[n], OpenRight = new double[n], Level = new double[n], Contact = [new Vec3d[n], new Vec3d[n]],
+                PullLeft = new double[n], PullRight = new double[n], FromEnd = new double[n], OpenLeft = new double[n], OpenRight = new double[n], Level = new double[n], Wall = new double[n], Fill = new double[n], Dam = new double[n], Contact = [new Vec3d[n], new Vec3d[n]],
                 Distance = new double[n], Width = new double[n], Holes = holes };
             var surface = new Vec3d[n][];
             double[] sx = new double[deck], sy = new double[deck];
@@ -279,8 +343,12 @@ internal sealed class ConformingTerrain
                     }
                 }
                 double groundLeft = Ground(left), groundRight = Ground(right);
-                run.PullLeft[k] = Pull(groundLeft);
-                run.PullRight[k] = Pull(groundRight);
+                // (The fill profile as BooleanSeam has it: how deep a fill may reach, None 0, Embankment MaxFill, Dam MaxDam.)
+                double wall = run.Wall[k] = BooleanSeam.CutProfileAt(track, starts, r.Distance), deep = BooleanSeam.FillDepthAt(track, starts, r.Distance);
+                var fill = run.Fill[k] = Math.Min(deep, BooleanSeam.MaxFill) * (FillTo / BooleanSeam.MaxFill);
+                run.Dam[k] = Math.Clamp((deep - BooleanSeam.MaxFill) / (BooleanSeam.MaxDam - BooleanSeam.MaxFill), 0, 1);
+                run.PullLeft[k] = Pull(groundLeft, wall, fill);
+                run.PullRight[k] = Pull(groundRight, wall, fill);
                 // (How deep the road lies in the ground: at its two sides as seen from above, see Widest.)
                 double sideLeft = groundLeft, sideRight = groundRight;
                 var sky = new Vec3d(Vec3d.Dot(c, new Vec3d(0, 1, 0)), Vec3d.Dot(up, new Vec3d(0, 1, 0)), 0);
@@ -305,10 +373,17 @@ internal sealed class ConformingTerrain
             for (var k = 0; k < n; k++) run.FromEnd[k] = run.Closed ? 1e9 : Math.Min(distance[k], distance[n - 1] - distance[k]);
             run.A = new double[n - 1][];
             run.B = new double[n - 1][];
+            var fours = (count + 3) & ~3;
+            run.Px = new double[n][]; run.Py = new double[n][]; run.Pz = new double[n][];
+            for (var k = 0; k < n; k++)
+            {
+                run.Px[k] = new double[fours]; run.Py[k] = new double[fours]; run.Pz[k] = new double[fours];
+                for (var j = 0; j < count; j++) { var q = run.Outline[k][j]; run.Px[k][j] = q.X; run.Py[k][j] = q.Y; run.Pz[k][j] = q.Z; }
+            }
             for (var k = 0; k + 1 < n; k++)
             {
-                run.A[k] = new double[count];
-                run.B[k] = new double[count];
+                run.A[k] = new double[fours];
+                run.B[k] = new double[fours];
                 for (var j = 0; j < count; j++)
                 {
                     var d = run.Outline[k + 1][j] - run.Outline[k][j];
@@ -317,21 +392,30 @@ internal sealed class ConformingTerrain
                 }
             }
             // What the ground is shifted to: the two edges, and an open road's first and last cross-section.
-            void Add(Vec3d a, Vec3d b)
+            void Add(Vec3d a, Vec3d b, int ka, int kb)
             {
                 var ab = b - a;
                 if (ab.LengthSquared < 1e-8) return;
-                pieces.Add(new Piece { A = a, AB = ab, Inv = 1 / ab.LengthSquared, Length = ab.Length, Da = Ground(a), Db = Ground(b) });
+                pieces.Add(new Piece { A = a, AB = ab, Inv = 1 / ab.LengthSquared, Length = ab.Length, Da = Ground(a), Db = Ground(b), Wa = run.Wall[ka], Wb = run.Wall[kb], Fa = run.Fill[ka], Fb = run.Fill[kb] });
             }
             for (var side = 0; side < 2; side++)
                 for (var k = 0; k + 1 < n; k++)
-                    if (side == 0 || !OneEdge(run, k)) Add(run.Contact[side][k], run.Contact[side][k + 1]);
+                    if (side == 0 || !OneEdge(run, k)) Add(run.Contact[side][k], run.Contact[side][k + 1], k, k + 1);
             if (!run.Closed)
             {
                 foreach (var k in new[] { 0, n - 1 })
-                    for (var d = 0; d + 1 < deck; d++) Add(surface[k][d], surface[k][d + 1]);
+                    for (var d = 0; d + 1 < deck; d++) Add(surface[k][d], surface[k][d + 1], k, k);
                 run.Ends = [surface[0], surface[n - 1]];
             }
+            // A dam's banks fall from the edges of the rings that have more of the dam profile than not, and from the
+            // road's line across where those begin and end.
+            bool Dammed(int k) => run.Dam[run.Closed ? (k % (n - 1) + n - 1) % (n - 1) : k] >= 0.5;
+            for (var side = 0; side < 2; side++)
+                for (var k = 0; k + 1 < n; k++)
+                    if (Dammed(k) && Dammed(k + 1) && (side == 0 || !OneEdge(run, k))) banks.Add(new Bank(run.Contact[side][k], run.Contact[side][k + 1]));
+            for (var k = 0; k < n; k++)
+                if (Dammed(k) && ((run.Closed || k > 0) && !Dammed(k - 1) || (run.Closed || k < n - 1) && !Dammed(k + 1) || !run.Closed && (k == 0 || k == n - 1)))
+                    for (var d = 0; d + 1 < deck; d++) banks.Add(new Bank(surface[k][d], surface[k][d + 1]));
             runs.Add(run);
             }
         }
@@ -367,6 +451,7 @@ internal sealed class ConformingTerrain
         for (var i = 0; i < byPiece.Length; i++) pieceCells[i] = byPiece[i]?.ToArray();
 
         var bySlab = new List<Ref>?[columns * rows];
+        var allPlanes = new List<Planes>();
         // (As far as a ring pair matters: under the road, and out to where an open cut's slope ends.)
         var grow = Math.Max(UnderTo + margin, Verge + CutReach) + 1.5;
         for (var id = 0; id < runs.Count; id++)
@@ -383,7 +468,8 @@ internal sealed class ConformingTerrain
                         loz = Math.Min(loz, q.Z); hiz = Math.Max(hiz, q.Z);
                     }
                 lox -= grow; hix += grow; loy -= grow; hiy += grow; loz -= grow; hiz += grow;
-                var reference = new Ref(id, k, loy, hiy);
+                var reference = new Ref(id, k, loy, hiy, allPlanes.Count);
+                allPlanes.Add(new Planes { O0 = run.O[k], T0 = run.T[k], O1 = run.O[k + 1], T1 = run.T[k + 1], First = !run.Closed && k == 0, Last = !run.Closed && k == run.Count - 2 });
                 for (var cz = Math.Max(0, (int)Math.Floor((loz - z0) / Cell)); cz <= Math.Min(rows - 1, (int)Math.Floor((hiz - z0) / Cell)); cz++)
                     for (var cx = Math.Max(0, (int)Math.Floor((lox - x0) / Cell)); cx <= Math.Min(columns - 1, (int)Math.Floor((hix - x0) / Cell)); cx++)
                     {
@@ -401,8 +487,204 @@ internal sealed class ConformingTerrain
                     }
             }
         }
+        planes = allPlanes.ToArray();
         slabCells = new Ref[]?[columns * rows];
         for (var i = 0; i < bySlab.Length; i++) slabCells[i] = bySlab[i]?.ToArray();
+
+        // The dams' banks: in each square those that can be the highest somewhere over it, where they are over the
+        // ground at all.
+        bankCells = new int[]?[columns * rows];
+        if (banks.Count > 0)
+        {
+            var half = Cell * Math.Sqrt(0.5);
+            var byBank = new List<(int Bank, double Hi, double Lo)>?[columns * rows];
+            var floor = new double[columns * rows];
+            for (var cz = 0; cz < rows; cz++)
+                for (var cx = 0; cx < columns; cx++)
+                    floor[cz * columns + cx] = -Ground(new Vec3d(x0 + (cx + 0.5) * Cell, 0, z0 + (cz + 0.5) * Cell));
+            var lowest = floor.Min();
+            for (var i = 0; i < banks.Count; i++)
+            {
+                var (a, b) = banks[i];
+                double top = Math.Max(a.Y, b.Y), least = Math.Min(a.Y, b.Y), length = Math.Sqrt((b.X - a.X) * (b.X - a.X) + (b.Z - a.Z) * (b.Z - a.Z));
+                var far = Math.Min(DamMost, top - lowest) * DamSlope + half;
+                if (far <= 0) continue;
+                for (var cz = Math.Max(0, (int)Math.Floor((Math.Min(a.Z, b.Z) - far - z0) / Cell)); cz <= Math.Min(rows - 1, (int)Math.Floor((Math.Max(a.Z, b.Z) + far - z0) / Cell)); cz++)
+                    for (var cx = Math.Max(0, (int)Math.Floor((Math.Min(a.X, b.X) - far - x0) / Cell)); cx <= Math.Min(columns - 1, (int)Math.Floor((Math.Max(a.X, b.X) + far - x0) / Cell)); cx++)
+                    {
+                        double px = x0 + (cx + 0.5) * Cell - a.X, pz = z0 + (cz + 0.5) * Cell - a.Z, l2 = length * length;
+                        var h = l2 > 1e-12 ? Math.Clamp((px * (b.X - a.X) + pz * (b.Z - a.Z)) / l2, 0, 1) : 0;
+                        double dx = px - h * (b.X - a.X), dz = pz - h * (b.Z - a.Z), away = Math.Sqrt(dx * dx + dz * dz);
+                        // (The bank's height over the square at most and at least; 8 m: the ground may lie that much lower somewhere in the square than at its middle.)
+                        double hi = top - Math.Max(0, away - half) / DamSlope, lo = least - (away + half + length) / DamSlope;
+                        if (hi < floor[cz * columns + cx] - 8 || away - half > DamMost * DamSlope) continue;
+                        (byBank[cz * columns + cx] ??= []).Add((i, hi, lo));
+                    }
+            }
+            for (var i = 0; i < byBank.Length; i++)
+                if (byBank[i] is { } list)
+                {
+                    var need = list.Max(e => e.Lo);
+                    bankCells[i] = list.Where(e => e.Hi >= need).Select(e => e.Bank).ToArray();
+                }
+        }
+
+        var byBox = new List<int>?[columns * rows];
+        for (var i = 0; i < boxes.Count; i++)
+        {
+            var b = boxes[i];
+            double lox = double.MaxValue, hix = double.MinValue, loz = double.MaxValue, hiz = double.MinValue;
+            for (var corner = 0; corner < 8; corner++)
+            {
+                var q = b.C + b.X * ((corner & 1) == 0 ? -b.Hx : b.Hx) + b.Y * ((corner & 2) == 0 ? -b.Hy : b.Hy) + b.Z * ((corner & 4) == 0 ? -b.Hz : b.Hz);
+                lox = Math.Min(lox, q.X); hix = Math.Max(hix, q.X); loz = Math.Min(loz, q.Z); hiz = Math.Max(hiz, q.Z);
+            }
+            for (var cz = Math.Max(0, (int)Math.Floor((loz - BoxReach - z0) / Cell)); cz <= Math.Min(rows - 1, (int)Math.Floor((hiz + BoxReach - z0) / Cell)); cz++)
+                for (var cx = Math.Max(0, (int)Math.Floor((lox - BoxReach - x0) / Cell)); cx <= Math.Min(columns - 1, (int)Math.Floor((hix + BoxReach - x0) / Cell)); cx++)
+                    (byBox[cz * columns + cx] ??= []).Add(i);
+        }
+        boxCells = new int[]?[columns * rows];
+        for (var i = 0; i < byBox.Length; i++) boxCells[i] = byBox[i]?.ToArray();
+    }
+
+    /// <summary>
+    /// The game blocks' boxes: each block's grid units (VanillaBlock.Units; one unit where they are not known), those
+    /// over one another as one box. Not the columns under blocks.
+    /// </summary>
+    private void AddBlocks(TrackMap map)
+    {
+        const double cell = 32, level = 8;
+        // (Roll about Z, then pitch about X, then yaw about Y: the editor's and the game's order for free blocks.)
+        static Vec3d Turn(Vec3d v, double yaw, double pitch, double roll)
+        {
+            double c = Math.Cos(roll), s = Math.Sin(roll);
+            v = new Vec3d(c * v.X - s * v.Y, s * v.X + c * v.Y, v.Z);
+            c = Math.Cos(pitch); s = Math.Sin(pitch);
+            v = new Vec3d(v.X, c * v.Y - s * v.Z, s * v.Y + c * v.Z);
+            c = Math.Cos(yaw); s = Math.Sin(yaw);
+            return new Vec3d(Math.Round(c * v.X + s * v.Z, 12), Math.Round(v.Y, 12), Math.Round(-s * v.X + c * v.Z, 12));
+        }
+        foreach (var b in map.Blocks)
+        {
+            if (b.Pillar || b.Units is { Count: 0 }) continue;
+            double yaw, pitch = 0, roll = 0;
+            Vec3d origin;
+            if (b.Free)
+            {
+                (yaw, pitch, roll) = (b.Yaw * Math.PI / 180, b.Pitch * Math.PI / 180, b.Roll * Math.PI / 180);
+                origin = b.Position;
+            }
+            else
+            {
+                // (Each direction step turns the block a quarter clockwise seen from above; its cell is the least
+                // corner of the turned footprint. As the editor places them, checked against the game.)
+                yaw = -b.Dir * Math.PI / 2;
+                double minX = 0, minZ = 0;
+                foreach (var (fx, fz) in new[] { (b.Footprint.X, 0), (0, b.Footprint.Z), (b.Footprint.X, b.Footprint.Z) })
+                {
+                    var corner = Turn(new Vec3d(fx * cell, 0, fz * cell), yaw, 0, 0);
+                    minX = Math.Min(minX, corner.X);
+                    minZ = Math.Min(minZ, corner.Z);
+                }
+                origin = new Vec3d(b.X * cell - minX, b.Y * level, b.Z * cell - minZ);
+            }
+            Vec3d x = Turn(Vec3d.UnitX, yaw, pitch, roll), y = Turn(Vec3d.UnitY, yaw, pitch, roll), z = Turn(Vec3d.UnitZ, yaw, pitch, roll);
+            IEnumerable<(int X, int Y, int Z)> units = b.Units ?? [(0, 0, 0)];
+            foreach (var column in units.GroupBy(u => (u.X, u.Z)))
+            {
+                var levels = column.Select(u => u.Y).Distinct().Order().ToList();
+                for (var i = 0; i < levels.Count;)
+                {
+                    var j = i;
+                    while (j + 1 < levels.Count && levels[j + 1] == levels[j] + 1) j++;
+                    var count = j - i + 1;
+                    var box = new Box
+                    {
+                        C = origin + x * ((column.Key.X + 0.5) * cell) + y * ((levels[i] + count * 0.5) * level) + z * ((column.Key.Z + 0.5) * cell),
+                        X = x, Y = y, Z = z, Hx = cell / 2, Hy = count * level / 2, Hz = cell / 2,
+                    };
+                    i = j + 1;
+                    if (box.C.X < x0 - 2 * cell || box.C.X > x1 + 2 * cell || box.C.Z < z0 - 2 * cell || box.C.Z > z1 + 2 * cell) continue;
+                    if (y.Y > 0.9)
+                    {
+                        // How much land lies over the box's free space, across it.
+                        box.Open = new double[Lattice * Lattice];
+                        for (var r = 0; r < Lattice; r++)
+                            for (var c = 0; c < Lattice; c++)
+                            {
+                                var top = box.C + x * (box.Hx * (2.0 * c / (Lattice - 1) - 1)) + y * (box.Hy + BlockRound) + z * (box.Hz * (2.0 * r / (Lattice - 1) - 1));
+                                box.Open[r * Lattice + c] = 1 - Smooth(BlockOpenFrom, BlockOpenTo, -Ground(top));
+                            }
+                    }
+                    boxes.Add(box);
+                }
+            }
+        }
+    }
+
+    /// <summary>How far a point is from the nearest block's box in plan (0: over or under one; large: none near).</summary>
+    private double BoxAway(double x, double z)
+    {
+        var cell = CellAt(x, z);
+        if (cell < 0 || boxCells[cell] is not { } near) return double.MaxValue;
+        var least = double.MaxValue;
+        foreach (var i in near)
+        {
+            var b = boxes[i];
+            double dx = x - b.C.X, dz = z - b.C.Z;
+            double ox = Math.Max(Math.Abs(dx * b.X.X + dz * b.X.Z) - b.Hx, 0), oz = Math.Max(Math.Abs(dx * b.Z.X + dz * b.Z.Z) - b.Hz, 0);
+            least = Math.Min(least, Math.Sqrt(ox * ox + oz * oz));
+        }
+        return least;
+    }
+
+    /// <summary>How far a point is outside a box, given how far it is outside each pair of its faces (negative: inside, to the nearest face).</summary>
+    private static double Outside(double ox, double oy, double oz)
+    {
+        double px = Math.Max(ox, 0), py = Math.Max(oy, 0), pz = Math.Max(oz, 0);
+        return Math.Sqrt(px * px + py * py + pz * pz) + Math.Min(Math.Max(ox, Math.Max(oy, oz)), 0);
+    }
+
+    /// <summary>
+    /// The blocks' free space at a point (negative in it; large: none near), and their grid units as they are. The free
+    /// space of a box: the box grown by BlockRound to the sides and above, rounded all round, its floor BlockDrop under
+    /// the units'. Where the land over it is thin, also all over its floor, beside it over a level verge and a slope
+    /// rising from it, up to a height that comes down to the floor as the cover gets thick (as an open cut of a road).
+    /// </summary>
+    private (double Room, double Raw) Blocks(in Vec3d p, int[] near)
+    {
+        const double lift = (BlockRound - BlockDrop) / 2;
+        double room = double.MaxValue, raw = double.MaxValue;
+        foreach (var i in near)
+        {
+            var b = boxes[i];
+            double dx = p.X - b.C.X, dy = p.Y - b.C.Y, dz = p.Z - b.C.Z;
+            double qx = dx * b.X.X + dy * b.X.Y + dz * b.X.Z, qy = dx * b.Y.X + dy * b.Y.Y + dz * b.Y.Z, qz = dx * b.Z.X + dy * b.Z.Y + dz * b.Z.Z;
+            double ox = Math.Abs(qx) - b.Hx, oz = Math.Abs(qz) - b.Hz;
+            if (ox > BoxReach || oz > BoxReach || qy < -b.Hy - BoxReach) continue;
+            raw = Math.Min(raw, Outside(ox, Math.Abs(qy) - b.Hy, oz));
+            // (A box whose floor lies BlockRound less BlockDrop over the units', and all within BlockRound of it.)
+            var space = Outside(ox, Math.Abs(qy - lift) - (b.Hy - lift), oz) - BlockRound;
+            if (b.Open is { } lattice)
+            {
+                double u = Math.Clamp((qx + b.Hx) / (2 * b.Hx), 0, 1) * (Lattice - 1), v = Math.Clamp((qz + b.Hz) / (2 * b.Hz), 0, 1) * (Lattice - 1);
+                int iu = Math.Min((int)u, Lattice - 2), iv = Math.Min((int)v, Lattice - 2);
+                double fu = u - iu, fv = v - iv;
+                var open = (lattice[iv * Lattice + iu] * (1 - fu) + lattice[iv * Lattice + iu + 1] * fu) * (1 - fv)
+                    + (lattice[(iv + 1) * Lattice + iu] * (1 - fu) + lattice[(iv + 1) * Lattice + iu + 1] * fu) * fv;
+                if (open > 1e-3)
+                {
+                    // Over the floor, the verge and the slope; within the slope's reach; under the height the opening is closed at.
+                    double px = Math.Max(ox, 0), pz = Math.Max(oz, 0);
+                    double h = qy + b.Hy + BlockDrop, beside = Math.Sqrt(px * px + pz * pz) + Math.Min(Math.Max(ox, oz), 0) - BlockRound;
+                    var ceiling = open < 1 - 1e-6 ? (2 * b.Hy + BlockDrop + BlockRound) * open / (1 - open) : double.MaxValue;
+                    var cut = Math.Max(Math.Max(-h, (beside * CutSlope - h) / Math.Sqrt(1 + CutSlope * CutSlope)), Math.Max(beside - CutReach, h - ceiling));
+                    space = Math.Min(space, cut);
+                }
+            }
+            room = Math.Min(room, space);
+        }
+        return (room, raw);
     }
 
     private int CellAt(double x, double z)
@@ -416,31 +698,74 @@ internal sealed class ConformingTerrain
     /// <summary>A point in the cross-section of a road between rings k and k + 1, if it lies between their planes.</summary>
     private static bool Cross(Run run, int k, in Vec3d p, out Section section)
     {
-        section = default;
         double d0 = Vec3d.Dot(p - run.O[k], run.T[k]), d1 = Vec3d.Dot(p - run.O[k + 1], run.T[k + 1]);
+        if (!Between(d0, d1, !run.Closed && k == 0, !run.Closed && k == run.Count - 2)) { section = default; return false; }
+        Cross(run, k, p, d0, d1, out section);
+        return true;
+    }
+
+    /// <summary>
+    /// Whether a point lies between a ring pair's planes, given how far it is beyond each (d0, d1): or, at an open
+    /// road's first or last pair, no more than EndReach beyond the end.
+    /// </summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static bool Between(double d0, double d1, bool first, bool last)
+    {
+        if (d0 < 0) return first && !(d0 < -EndReach) && !(d1 >= 0);
+        if (d1 >= 0) return last && !(d1 > EndReach);
+        return true;
+    }
+
+    /// <summary>The cross-section at a point that lies between the pair's planes (Between), d0 and d1 beyond them.</summary>
+    private static void Cross(Run run, int k, in Vec3d p, double d0, double d1, out Section section)
+    {
+        section = default;
         // (Just beyond an open road's end: its end's own cross-section, End metres behind the point.)
-        bool before = false, after = false;
-        if (d0 < 0) { if (run.Closed || k != 0 || d0 < -EndReach || d1 >= 0) return false; before = true; }
-        else if (d1 >= 0) { if (run.Closed || k != run.Count - 2 || d1 > EndReach) return false; after = true; }
+        bool before = d0 < 0, after = !before && d1 >= 0;
         var t = before ? 0 : after ? 1 : d0 / (d0 - d1);
         // The plane through the point between the two rings' planes, and right and up in it.
         var n = (run.T[k] * (1 - t) + run.T[k + 1] * t).Normalized();
         var right = Vec3d.Lerp(run.X[k], run.X[k + 1], t);
         right = (right - n * Vec3d.Dot(right, n)).Normalized();
         var up = Vec3d.Cross(n, right) * run.Sign[k];
-        int deck = run.Deck, count = deck + run.Vault;
-        Span<double> x = stackalloc double[count], y = stackalloc double[count];
-        Vec3d[] from = run.Outline[k], to = run.Outline[k + 1];
+        int deck = run.Deck, count = deck + run.Vault, fours = (count + 3) & ~3;
+        Span<double> x = stackalloc double[fours], y = stackalloc double[fours];
+        double[] fromX = run.Px[k], fromY = run.Py[k], fromZ = run.Pz[k], toX = run.Px[k + 1], toY = run.Py[k + 1], toZ = run.Pz[k + 1];
         double[] a = run.A[k], b = run.B[k];
-        for (var j = 0; j < count; j++)
+        // Where the line between the two rings' points passes through that plane. (Four points at a time where the
+        // machine can: the same sums in the same order as one at a time, so the same numbers to the last bit.)
+        if (Vector256.IsHardwareAccelerated && fromX.Length >= fours && toX.Length >= fours && a.Length >= fours)
         {
-            // Where the line between the two rings' points passes through that plane.
-            var den = a[j] * (1 - t) + b[j] * t;
-            var s = den > 1e-12 ? t * b[j] / den : t;
-            var q = from[j] + (to[j] - from[j]) * s - p;
-            x[j] = Vec3d.Dot(q, right);
-            y[j] = Vec3d.Dot(q, up);
+            Vector256<double> tt4 = Vector256.Create(t), rest4 = Vector256.Create(1 - t), least4 = Vector256.Create(1e-12);
+            Vector256<double> px4 = Vector256.Create(p.X), py4 = Vector256.Create(p.Y), pz4 = Vector256.Create(p.Z);
+            Vector256<double> rx4 = Vector256.Create(right.X), ry4 = Vector256.Create(right.Y), rz4 = Vector256.Create(right.Z);
+            Vector256<double> ux4 = Vector256.Create(up.X), uy4 = Vector256.Create(up.Y), uz4 = Vector256.Create(up.Z);
+            ref double a0 = ref MemoryMarshal.GetArrayDataReference(a), b0 = ref MemoryMarshal.GetArrayDataReference(b);
+            ref double fx0 = ref MemoryMarshal.GetArrayDataReference(fromX), fy0 = ref MemoryMarshal.GetArrayDataReference(fromY), fz0 = ref MemoryMarshal.GetArrayDataReference(fromZ);
+            ref double tx0 = ref MemoryMarshal.GetArrayDataReference(toX), ty0 = ref MemoryMarshal.GetArrayDataReference(toY), tz0 = ref MemoryMarshal.GetArrayDataReference(toZ);
+            ref double x0 = ref MemoryMarshal.GetReference(x), y0 = ref MemoryMarshal.GetReference(y);
+            for (nuint j = 0; j < (nuint)fours; j += 4)
+            {
+                Vector256<double> a4 = Vector256.LoadUnsafe(ref a0, j), b4 = Vector256.LoadUnsafe(ref b0, j);
+                var den4 = a4 * rest4 + b4 * tt4;
+                var s4 = Vector256.ConditionalSelect(Vector256.GreaterThan(den4, least4), tt4 * b4 / den4, tt4);
+                Vector256<double> fx4 = Vector256.LoadUnsafe(ref fx0, j), fy4 = Vector256.LoadUnsafe(ref fy0, j), fz4 = Vector256.LoadUnsafe(ref fz0, j);
+                var qx4 = fx4 + (Vector256.LoadUnsafe(ref tx0, j) - fx4) * s4 - px4;
+                var qy4 = fy4 + (Vector256.LoadUnsafe(ref ty0, j) - fy4) * s4 - py4;
+                var qz4 = fz4 + (Vector256.LoadUnsafe(ref tz0, j) - fz4) * s4 - pz4;
+                (qx4 * rx4 + qy4 * ry4 + qz4 * rz4).StoreUnsafe(ref x0, j);
+                (qx4 * ux4 + qy4 * uy4 + qz4 * uz4).StoreUnsafe(ref y0, j);
+            }
         }
+        else
+            for (var j = 0; j < count; j++)
+            {
+                var den = a[j] * (1 - t) + b[j] * t;
+                var s = den > 1e-12 ? t * b[j] / den : t;
+                double qx = fromX[j] + (toX[j] - fromX[j]) * s - p.X, qy = fromY[j] + (toY[j] - fromY[j]) * s - p.Y, qz = fromZ[j] + (toZ[j] - fromZ[j]) * s - p.Z;
+                x[j] = qx * right.X + qy * right.Y + qz * right.Z;
+                y[j] = qx * up.X + qy * up.Y + qz * up.Z;
+            }
         double l = Math.Sqrt(x[0] * x[0] + y[0] * y[0]), r = Math.Sqrt(x[deck - 1] * x[deck - 1] + y[deck - 1] * y[deck - 1]);
         section.Edge = Math.Min(l, r);
         section.T = t;
@@ -448,16 +773,13 @@ internal sealed class ConformingTerrain
         double best = double.MaxValue, side = 1;
         // The driving surface: the nearest point of it, and which side of it.
         Span<double> nearest = stackalloc double[deck - 1], along = stackalloc double[deck - 1];
+        Lines(x, y, 0, deck - 1, nearest, along);
         for (var j = 0; j + 1 < deck; j++)
         {
-            double ex = x[j + 1] - x[j], ey = y[j + 1] - y[j], l2 = ex * ex + ey * ey;
-            var h = l2 > 1e-18 ? Math.Clamp(-(x[j] * ex + y[j] * ey) / l2, 0, 1) : 0;
-            double cx = x[j] + ex * h, cy = y[j] + ey * h, d2 = cx * cx + cy * cy;
-            nearest[j] = d2;
-            along[j] = h;
-            if (d2 >= best) continue;
-            best = d2;
+            if (nearest[j] >= best) continue;
+            best = nearest[j];
             // (The driven side is to the left of the way from the left edge to the right.)
+            double ex = x[j + 1] - x[j], ey = y[j + 1] - y[j];
             side = ex * -y[j] - ey * -x[j] >= 0 ? 1 : -1;
         }
         var least = Math.Sqrt(best);
@@ -488,15 +810,38 @@ internal sealed class ConformingTerrain
         }
         // The free space's outline: in it or not (by the crossings of a ray to the right), and how far from the vault.
         var inside = false;
-        var vault = double.MaxValue;
-        for (int j = 0, i = count - 1; j < count; i = j++)
         {
-            if ((y[j] > 0) != (y[i] > 0) && x[j] + (x[i] - x[j]) * (0 - y[j]) / (y[i] - y[j]) > 0) inside = !inside;
-            if (j < deck && j > 0) continue;   // the driving surface's own lines
-            double ex = x[j] - x[i], ey = y[j] - y[i], l2 = ex * ex + ey * ey;
-            var h = l2 > 1e-18 ? Math.Clamp(-(x[i] * ex + y[i] * ey) / l2, 0, 1) : 0;
-            double cx = x[i] + ex * h, cy = y[i] + ey * h;
-            vault = Math.Min(vault, cx * cx + cy * cy);
+            // (Four lines at a time: which of them pass the level of the point at all; few do.)
+            var j = 1;
+            if (y[0] > 0 != y[count - 1] > 0 && x[0] + (x[count - 1] - x[0]) * (0 - y[0]) / (y[count - 1] - y[0]) > 0) inside = !inside;
+            if (Vector256.IsHardwareAccelerated)
+            {
+                ref var y0 = ref MemoryMarshal.GetReference(y);
+                for (; j + 4 <= count; j += 4)
+                {
+                    var passing = Vector256.Xor(Vector256.GreaterThan(Vector256.LoadUnsafe(ref y0, (nuint)j), Vector256<double>.Zero), Vector256.GreaterThan(Vector256.LoadUnsafe(ref y0, (nuint)j - 1), Vector256<double>.Zero)).ExtractMostSignificantBits();
+                    for (; passing != 0; passing &= passing - 1)
+                    {
+                        var m = j + System.Numerics.BitOperations.TrailingZeroCount(passing);
+                        if (x[m] + (x[m - 1] - x[m]) * (0 - y[m]) / (y[m - 1] - y[m]) > 0) inside = !inside;
+                    }
+                }
+            }
+            for (; j < count; j++)
+                if (y[j] > 0 != y[j - 1] > 0 && x[j] + (x[j - 1] - x[j]) * (0 - y[j]) / (y[j - 1] - y[j]) > 0) inside = !inside;
+        }
+        // (The vault's lines, not the driving surface's own: from the right edge round to the last point, and the
+        // one from there back to the left edge.)
+        double vault;
+        {
+            int last = count - 1, lines = count - deck;
+            double ex = x[0] - x[last], ey = y[0] - y[last], l2 = ex * ex + ey * ey;
+            var h = l2 > 1e-18 ? Math.Clamp(-(x[last] * ex + y[last] * ey) / l2, 0, 1) : 0;
+            double cx = x[last] + ex * h, cy = y[last] + ey * h;
+            vault = Math.Min(double.MaxValue, cx * cx + cy * cy);
+            Span<double> far = stackalloc double[lines], where = stackalloc double[lines];
+            Lines(x, y, deck - 1, lines, far, where);
+            foreach (var d2 in far) vault = Math.Min(vault, d2);
         }
         section.Inside = inside;
         section.Vault = Math.Sqrt(vault);
@@ -516,15 +861,19 @@ internal sealed class ConformingTerrain
             // (On each side: from far up the cut's wall down its slope, along its verge to the road's side and on to
             // the driving surface's next point. Between the two sides the driving surface itself.)
             const double far = 200;
+            // (The wall profile: no slope and next to no verge, the cut's side stands upright at the road's. A
+            // centimetre of verge is left: a line with two points in one place has no side to be on there.)
+            var slope = 1 - (run.Wall[k] + (run.Wall[k + 1] - run.Wall[k]) * t);
+            double verge = Math.Max(Verge * slope, 0.01), reach = CutReach * slope;
             Span<double> lx = stackalloc double[5], ly = stackalloc double[5];
             lx[3] = wlx; ly[3] = wly; lx[4] = x[wl + 1]; ly[4] = y[wl + 1];
-            lx[2] = wlx - hx * Verge; ly[2] = wly - hy * Verge;
-            lx[1] = lx[2] - hx * CutReach + ux * CutReach * CutSlope; ly[1] = ly[2] - hy * CutReach + uy * CutReach * CutSlope;
+            lx[2] = wlx - hx * verge; ly[2] = wly - hy * verge;
+            lx[1] = lx[2] - hx * reach + ux * CutReach * CutSlope; ly[1] = ly[2] - hy * reach + uy * CutReach * CutSlope;
             lx[0] = lx[1] + ux * far; ly[0] = ly[1] + uy * far;
             var leftSide = Signed(lx, ly);
             lx[0] = x[wr - 1]; ly[0] = y[wr - 1]; lx[1] = wrx; ly[1] = wry;
-            lx[2] = lx[1] + hx * Verge; ly[2] = ly[1] + hy * Verge;
-            lx[3] = lx[2] + hx * CutReach + ux * CutReach * CutSlope; ly[3] = ly[2] + hy * CutReach + uy * CutReach * CutSlope;
+            lx[2] = lx[1] + hx * verge; ly[2] = ly[1] + hy * verge;
+            lx[3] = lx[2] + hx * reach + ux * CutReach * CutSlope; ly[3] = ly[2] + hy * reach + uy * CutReach * CutSlope;
             lx[4] = lx[3] + ux * far; ly[4] = ly[3] + uy * far;
             var rightSide = Signed(lx, ly);
             var nearer = Math.Abs(leftSide) <= Math.Abs(rightSide) ? leftSide : rightSide;
@@ -536,15 +885,15 @@ internal sealed class ConformingTerrain
                 // would count as lying over the road).
                 Span<double> wx = stackalloc double[deck + 8], wy = stackalloc double[deck + 8];
                 var m = 0;
-                wx[m] = wlx - hx * (Verge + CutReach) + ux * (CutReach * CutSlope + far); wy[m++] = wly - hy * (Verge + CutReach) + uy * (CutReach * CutSlope + far);
-                wx[m] = wlx - hx * (Verge + CutReach) + ux * CutReach * CutSlope; wy[m++] = wly - hy * (Verge + CutReach) + uy * CutReach * CutSlope;
-                wx[m] = wlx - hx * Verge; wy[m++] = wly - hy * Verge;
+                wx[m] = wlx - hx * (verge + reach) + ux * (CutReach * CutSlope + far); wy[m++] = wly - hy * (verge + reach) + uy * (CutReach * CutSlope + far);
+                wx[m] = wlx - hx * (verge + reach) + ux * CutReach * CutSlope; wy[m++] = wly - hy * (verge + reach) + uy * CutReach * CutSlope;
+                wx[m] = wlx - hx * verge; wy[m++] = wly - hy * verge;
                 wx[m] = wlx; wy[m++] = wly;
                 for (var j = wl + 1; j < wr; j++) { wx[m] = x[j]; wy[m++] = y[j]; }
                 wx[m] = wrx; wy[m++] = wry;
-                wx[m] = wrx + hx * Verge; wy[m++] = wry + hy * Verge;
-                wx[m] = wrx + hx * (Verge + CutReach) + ux * CutReach * CutSlope; wy[m++] = wry + hy * (Verge + CutReach) + uy * CutReach * CutSlope;
-                wx[m] = wrx + hx * (Verge + CutReach) + ux * (CutReach * CutSlope + far); wy[m++] = wry + hy * (Verge + CutReach) + uy * (CutReach * CutSlope + far);
+                wx[m] = wrx + hx * verge; wy[m++] = wry + hy * verge;
+                wx[m] = wrx + hx * (verge + reach) + ux * CutReach * CutSlope; wy[m++] = wry + hy * (verge + reach) + uy * CutReach * CutSlope;
+                wx[m] = wrx + hx * (verge + reach) + ux * (CutReach * CutSlope + far); wy[m++] = wry + hy * (verge + reach) + uy * (CutReach * CutSlope + far);
                 section.Clear = Signed(wx[..m], wy[..m]);
             }
             section.Height = -Math.Max(ux * wlx + uy * wly, ux * wrx + uy * wry);
@@ -553,7 +902,43 @@ internal sealed class ConformingTerrain
             if (outLeft > 0) { section.Beside = true; section.Out = outLeft; section.Rise = -(ux * wlx + uy * wly); section.Outward = -(right * hx + up * hy); }
             else if (outRight > 0) { section.Beside = true; section.Out = outRight; section.Rise = -(ux * wrx + uy * wry); section.Outward = right * hx + up * hy; }
         }
-        return true;
+    }
+
+    /// <summary>
+    /// Of each line from one point to the next (`lines` of them, from point `first`): how near it comes to the origin
+    /// (the distance's square) and where along it that is (0 at its first point, 1 at its second). Four lines at a
+    /// time where the machine can: the same sums in the same order as one at a time, the same numbers to the last bit.
+    /// </summary>
+    private static void Lines(ReadOnlySpan<double> x, ReadOnlySpan<double> y, int first, int lines, Span<double> nearest, Span<double> along)
+    {
+        var j = 0;
+        if (Vector256.IsHardwareAccelerated && x.Length > first + lines && y.Length > first + lines && nearest.Length >= lines && along.Length >= lines)
+        {
+            ref double x0 = ref System.Runtime.CompilerServices.Unsafe.Add(ref MemoryMarshal.GetReference(x), first), y0 = ref System.Runtime.CompilerServices.Unsafe.Add(ref MemoryMarshal.GetReference(y), first);
+            ref double n0 = ref MemoryMarshal.GetReference(nearest), h0 = ref MemoryMarshal.GetReference(along);
+            Vector256<double> tiny = Vector256.Create(1e-18), one = Vector256.Create(1.0), zero = Vector256<double>.Zero, minus = Vector256.Create(-0.0);
+            for (; j + 4 <= lines; j += 4)
+            {
+                Vector256<double> xa = Vector256.LoadUnsafe(ref x0, (nuint)j), ya = Vector256.LoadUnsafe(ref y0, (nuint)j);
+                Vector256<double> ex = Vector256.LoadUnsafe(ref x0, (nuint)j + 1) - xa, ey = Vector256.LoadUnsafe(ref y0, (nuint)j + 1) - ya, l2 = ex * ex + ey * ey;
+                // (The sign turned by its bit, as a number's own minus does. Kept within 0 and 1 as Math.Clamp does.)
+                var h = Vector256.Xor(xa * ex + ya * ey, minus) / l2;
+                h = Vector256.ConditionalSelect(Vector256.LessThan(h, zero), zero, Vector256.ConditionalSelect(Vector256.GreaterThan(h, one), one, h));
+                h = Vector256.ConditionalSelect(Vector256.GreaterThan(l2, tiny), h, zero);
+                Vector256<double> cx = xa + ex * h, cy = ya + ey * h;
+                (cx * cx + cy * cy).StoreUnsafe(ref n0, (nuint)j);
+                h.StoreUnsafe(ref h0, (nuint)j);
+            }
+        }
+        for (; j < lines; j++)
+        {
+            var i = first + j;
+            double ex = x[i + 1] - x[i], ey = y[i + 1] - y[i], l2 = ex * ex + ey * ey;
+            var h = l2 > 1e-18 ? Math.Clamp(-(x[i] * ex + y[i] * ey) / l2, 0, 1) : 0;
+            double cx = x[i] + ex * h, cy = y[i] + ey * h;
+            nearest[j] = cx * cx + cy * cy;
+            along[j] = h;
+        }
     }
 
     /// <summary>
@@ -601,13 +986,12 @@ internal sealed class ConformingTerrain
     {
         double best = double.MaxValue, at = 0;
         var segment = 0;
+        Span<double> nearest = stackalloc double[x.Length - 1], along = stackalloc double[x.Length - 1];
+        Lines(x, y, 0, x.Length - 1, nearest, along);
         for (var j = 0; j + 1 < x.Length; j++)
         {
-            double ex = x[j + 1] - x[j], ey = y[j + 1] - y[j], l2 = ex * ex + ey * ey;
-            var h = l2 > 1e-18 ? Math.Clamp(-(x[j] * ex + y[j] * ey) / l2, 0, 1) : 0;
-            double cx = x[j] + ex * h, cy = y[j] + ey * h, d2 = cx * cx + cy * cy;
-            if (d2 >= best) continue;
-            best = d2; segment = j; at = h;
+            if (nearest[j] >= best) continue;
+            best = nearest[j]; segment = j; at = along[j];
         }
         var left = (x[segment + 1] - x[segment]) * -y[segment] - (y[segment + 1] - y[segment]) * -x[segment] >= 0;
         var other = at <= 0 && segment > 0 ? segment - 1 : at >= 1 && segment + 2 < x.Length ? segment + 1 : -1;
@@ -621,15 +1005,29 @@ internal sealed class ConformingTerrain
         return (left ? 1 : -1) * Math.Sqrt(best);
     }
 
-    /// <summary>What the field is made of at a point: the land with its roads (negative inside), and how far the point is in a road's free space (negative in it; large: in none).</summary>
+    /// <summary>What the field is made of at a point: the land with its roads and blocks (negative inside), and how far the point is in a road's free space or a block (negative in it; large: in none).</summary>
     private readonly record struct Sample(double F, double Room);
+    // (Room: the roads' free space and the blocks' grid units alike.)
 
     /// <summary>(Debug, for TMSPLINE_CONFORM_COLUMN: the last point's shift to the roads' edges: how much of it, the pieces' mean, the land's field after it.)</summary>
-    private double dbgMost, dbgMean, dbgLand;
+    private double dbgMost, dbgMean, dbgLand, dbgBank, dbgCut, dbgThin, dbgRoom;
     private Sample At(in Vec3d p, double g)
     {
         var cell = CellAt(p.X, p.Z);
         if (cell < 0) return new Sample(g, double.MaxValue);
+        var sample = Roads(p, g, cell);
+        if (boxCells[cell] is not { } near) return sample;
+        var (room, raw) = Blocks(p, near);
+        if (room == double.MaxValue) return sample;
+        // The land with its roads less the blocks' free space, rounded where that leaves the hillside.
+        double b = -room, m = Math.Max(sample.F, b);
+        var h = Math.Max(Lip - Math.Abs(sample.F - b), 0) / Lip;
+        return new Sample(m + h * h * Lip * 0.25, Math.Min(sample.Room, raw));
+    }
+
+    /// <summary>The land with its roads at a point of a plan square.</summary>
+    private Sample Roads(in Vec3d p, double g, int cell)
+    {
         var land = g;
         // The ground shifted to the roads' edges: by what the nearest pieces' ground is off them, as much as the
         // nearest one says.
@@ -650,7 +1048,7 @@ internal sealed class ConformingTerrain
                 if (d2 < 1) shift += (1 - Smooth(0.25, 1, d2)) * (Ground(new Vec3d(s.A.X + h * s.AB.X, s.A.Y + h * s.AB.Y, s.A.Z + h * s.AB.Z)) - shift);
                 // (All of it at the piece, none Shoulder metres away, smoothly: by the distance's square, no root.)
                 var fall = 1 - d2 * (1 / (Shoulder * Shoulder));
-                var w = Pull(shift) * fall * fall * fall;
+                var w = Pull(shift, s.Wa + (s.Wb - s.Wa) * h, s.Fa + (s.Fb - s.Fa) * h) * fall * fall * fall;
                 if (w <= 0) continue;
                 if (w > most) most = w;
                 if (w >= 1 - 1e-9) { exact += shift; exacts++; continue; }
@@ -662,7 +1060,7 @@ internal sealed class ConformingTerrain
             else if (sum > 0) land = g - most * sumShift / sum;
             dbgMost = most; dbgMean = sum > 0 ? sumShift / sum : 0; dbgLand = land;
         }
-        double room = double.MaxValue, rawRoom = double.MaxValue, lip = 0, cut = double.MaxValue, thin = double.MinValue;
+        double room = double.MaxValue, rawRoom = double.MaxValue, lip = 0, cut = double.MaxValue, thin = double.MinValue, bank = double.MaxValue;
         var shifted = g - land;
         if (slabCells[cell] is { } slabs)
         {
@@ -670,8 +1068,14 @@ internal sealed class ConformingTerrain
             foreach (ref readonly var f in slabs.AsSpan())
             {
                 if (p.Y < f.Lo || p.Y > f.Hi) continue;
+                ref readonly var e = ref planes[f.Pair];
+                double d0 = (p.X - e.O0.X) * e.T0.X + (p.Y - e.O0.Y) * e.T0.Y + (p.Z - e.O0.Z) * e.T0.Z, d1 = (p.X - e.O1.X) * e.T1.X + (p.Y - e.O1.Y) * e.T1.Y + (p.Z - e.O1.Z) * e.T1.Z;
+                if (!Between(d0, d1, e.First, e.Last)) continue;
                 var run = runs[f.Run];
-                if (!Cross(run, f.K, p, out var c)) continue;
+                Cross(run, f.K, p, d0, d1, out var c);
+                // (A dam: what lies under the driving surface, between the banks falling from its two edges: behind it
+                // where its back looks down, and not out beyond the road's sides.)
+                if (c.Over < 0 && c.Inset > 0 && c.End >= 0 && c.Open && !c.Beside && c.BackUp < -0.2 && run.Dam[f.K] + (run.Dam[f.K + 1] - run.Dam[f.K]) * c.T >= 0.5) bank = Math.Min(bank, c.Over);
                 if (c.Over < 0 && c.Inset > 0)
                 {
                     // Behind the driving surface the land is drawn up to it: where the land's own surface comes close
@@ -680,7 +1084,7 @@ internal sealed class ConformingTerrain
                     // that the hill ends at the roof's edge and not somewhere on it.
                     var pull = (run.PullLeft[f.K] + (run.PullRight[f.K] - run.PullLeft[f.K]) * c.Across) * (1 - c.T) + (run.PullLeft[f.K + 1] + (run.PullRight[f.K + 1] - run.PullLeft[f.K + 1]) * c.Across) * c.T;
                     var fromEnd = run.FromEnd[f.K] + (run.FromEnd[f.K + 1] - run.FromEnd[f.K]) * c.T;
-                    var close = 1 - Smooth(FillFrom, FillTo, Math.Max(land, 0) - c.Over);
+                    var close = Filled(Math.Max(land, 0) - c.Over, run.Fill[f.K] + (run.Fill[f.K + 1] - run.Fill[f.K]) * c.T);
                     var layer = pull * (1 - Smooth(UnderFrom, UnderTo, -c.Over));
                     var w = Smooth(0, 1, c.Inset) * Smooth(0, 1, fromEnd) * (close + Smooth(0, 0.3, c.BackUp) * (layer - close));
                     if (w > under) { under = w; underValue = c.Over; }
@@ -727,6 +1131,26 @@ internal sealed class ConformingTerrain
             }
             land += under * (underValue - land);
         }
+        // The dams' banks: under a slope falling from any place on a dammed road's edge. (Of each piece the place
+        // nearest in plan and its two ends: on a steep road the highest slope over a point comes from further up.)
+        if (bankCells[cell] is { } dams)
+        {
+            const double fall = 1 / DamSlope;
+            var norm = 1 / Math.Sqrt(1 + fall * fall);
+            foreach (var i in dams)
+            {
+                var (ea, eb) = banks[i];
+                double ex = eb.X - ea.X, ez = eb.Z - ea.Z, qx = p.X - ea.X, qz = p.Z - ea.Z, l2 = ex * ex + ez * ez;
+                var h = l2 > 1e-12 ? Math.Clamp((qx * ex + qz * ez) / l2, 0, 1) : 0;
+                double dx = qx - h * ex, dz = qz - h * ez;
+                double at = ea.Y + (eb.Y - ea.Y) * h, slope = at - Math.Sqrt(dx * dx + dz * dz) * fall;
+                slope = Math.Max(slope, Math.Max(ea.Y - Math.Sqrt(qx * qx + qz * qz) * fall, eb.Y - Math.Sqrt((qx - ex) * (qx - ex) + (qz - ez) * (qz - ez)) * fall));
+                // (No deeper than DamMost under the piece.)
+                bank = Math.Min(bank, Math.Max((p.Y - slope) * norm, Math.Min(ea.Y, eb.Y) - DamMost - p.Y));
+            }
+        }
+        if (bank < land) land = bank;
+        dbgBank = bank; dbgCut = cut; dbgThin = thin; dbgRoom = room;
         if (room == double.MaxValue) return new Sample(land, double.MaxValue);
         // The land less the free space: the larger of the two, rounded over the lip's radius (none at the driving surface).
         double b = -room, m = Math.Max(land, b);
@@ -833,6 +1257,7 @@ internal sealed class ConformingTerrain
         }
         terrain.x0 = gx0 - Rim; terrain.z0 = gz0 - Rim; terrain.x1 = gx1 + Rim; terrain.z1 = gz1 + Rim;
         terrain.AddRoads(map, roadQuality);
+        terrain.AddBlocks(map);
         double low = lowest, high = highest;
         foreach (var run in terrain.runs)
             foreach (var side in run.Contact)
@@ -840,15 +1265,21 @@ internal sealed class ConformingTerrain
                     if (p.X > terrain.x0 && p.X < terrain.x1 && p.Z > terrain.z0 && p.Z < terrain.z1) { low = Math.Min(low, p.Y); high = Math.Max(high, p.Y); }
         terrain.bottom = low - 24;
         terrain.Index();
-        Time($"{terrain.runs.Count} roads, {terrain.runs.Sum(r => r.Count)} rings, {terrain.pieces.Count} pieces");
+        Time($"{terrain.runs.Count} roads, {terrain.runs.Sum(r => r.Count)} rings, {terrain.pieces.Count} pieces, {terrain.boxes.Count} boxes of blocks");
+        // (Near a block as near a road: the triangles keep as close to the surface.)
+        var roadsAway = away;
+        away = (x, z) => MathF.Min(roadsAway(x, z), (float)Math.Min(terrain.BoxAway(x, z), 1e6));
 
         // The field that is meshed: the land with its roads, what comes after them, in a block (its sides and floor are
         // left out afterwards).
         long calls = 0, ticks = 0, groundTicks = 0;
-        var timed = Stats && Environment.GetEnvironmentVariable("TMSPLINE_CONFORM_TIMED") == "on";
+        // (Asked once: the field is called millions of times, and asking the environment each time took a tenth of the whole build.)
+        var stats = Stats;
+        var timed = stats && Environment.GetEnvironmentVariable("TMSPLINE_CONFORM_TIMED") == "on";
         Func<Vector3, float>? late = after?.Invoke(q => (float)terrain.At(new Vec3d(q.X, q.Y, q.Z), ground(q)).F);
-        // (The mesher asks for the same point again and again: the last answers are kept.)
-        const int kept0 = 1 << 21;
+        // (The mesher asks for the same point again and again, mostly soon after: the last answers are kept, few
+        // enough of them to be at hand. A larger store finds a few more, and takes longer to look in than it saves.)
+        const int kept0 = 1 << 14;
         var keys = new (double X, double Y, double Z)[kept0];
         var values = new double[kept0];
         Array.Fill(keys, (double.NaN, 0, 0));
@@ -865,7 +1296,7 @@ internal sealed class ConformingTerrain
         double Fresh(double x, double y, double z)
         {
             calls++;
-            if (Stats && calls % 2_000_000 == 0) Console.WriteLine($"  [conform] ... {calls / 1_000_000} million field values after {clock.ElapsedMilliseconds} ms");
+            if (stats && calls % 2_000_000 == 0) Console.WriteLine($"  [conform] ... {calls / 1_000_000} million field values after {clock.ElapsedMilliseconds} ms");
             var p = new Vec3d(x, y, z);
             if (timed)
             {
@@ -904,7 +1335,11 @@ internal sealed class ConformingTerrain
             var p = new Vec3d(b[0], b[1], b[2]);
             var sample = terrain.At(p, terrain.Ground(p));
             Console.WriteLine($"  [probe] ground {terrain.Ground(p):0.###}, field {sample.F:0.###}, free space {sample.Room:0.###}");
+            Console.WriteLine($"  [probe] land after the shift {terrain.dbgLand:0.###}, bank {terrain.dbgBank:0.###}, room {terrain.dbgRoom:0.###}, cut {terrain.dbgCut:0.###}, thin {terrain.dbgThin:0.###}");
             var cell = terrain.CellAt(p.X, p.Z);
+            if (cell >= 0 && terrain.bankCells[cell] is { } dams)
+                foreach (var i in dams)
+                    Console.WriteLine($"  [probe] bank {i}: ({terrain.banks[i].A.X:0.#}, {terrain.banks[i].A.Y:0.#}, {terrain.banks[i].A.Z:0.#}) to ({terrain.banks[i].B.X:0.#}, {terrain.banks[i].B.Y:0.#}, {terrain.banks[i].B.Z:0.#})");
             if (cell >= 0 && terrain.slabCells[cell] is { } slabs)
                 foreach (var f in slabs)
                 {
@@ -929,7 +1364,7 @@ internal sealed class ConformingTerrain
         }
         // (Debug, TMSPLINE_CONFORM_SLICE="x,y,z,dx,dz,half,h0,h1,file": the field in an upright plane through a point
         // along a plan direction, a byte per 0.1 m: 0 air, 1 land, 2 in a road's free space; 3 more where the ground as it lies is air.)
-        if (Environment.GetEnvironmentVariable("TMSPLINE_CONFORM_SLICE") is { Length: > 0 } slice)
+        foreach (var slice in (Environment.GetEnvironmentVariable("TMSPLINE_CONFORM_SLICE") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))   // (several: with ; between them)
         {
             var a = slice.Split(',');
             var b = a.Take(8).Select(v => double.Parse(v, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
@@ -1059,7 +1494,9 @@ internal sealed class ConformingTerrain
         // is turned the way most of its area was.
         {
             var count = triangles.Length / 3;
-            var across = new Dictionary<long, (int First, int Second, int Count)>(triangles.Length);
+            // (EdgeKeyComparer: two vertex numbers side by side in a long make a poor hash as they are, and this
+            // table took a second.)
+            var across = new Dictionary<long, (int First, int Second, int Count)>(triangles.Length, EdgeKeyComparer.Instance);
             static long Edge(int a, int b) => a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
             for (var t = 0; t < count; t++)
                 for (var k = 0; k < 3; k++)

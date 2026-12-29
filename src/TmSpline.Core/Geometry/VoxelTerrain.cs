@@ -335,23 +335,43 @@ public static class VoxelTerrain
         // through; the dabs that come after the roads are applied to the land with its roads.
         if (region is null && ConformingTerrain.Enabled)
         {
+            // (A smooth curve through the heights, as steep at each one as the line between its neighbours, but no
+            // steeper than three times the gentler step beside it: at the top of a cliff the curve else swings up
+            // over the plateau before it falls, a rim of spikes along the cliff's edge, and under its foot too.)
+            static double Slope(double a, double b) { var most = 3 * Math.Min(Math.Abs(a), Math.Abs(b)); return Math.Clamp((a + b) / 2, -most, most); }
+            static double Curve(double p1, double p2, double m1, double m2, double t)
+            {
+                double t2 = t * t, t3 = t2 * t;
+                return (2 * t3 - 3 * t2 + 1) * p1 + (t3 - 2 * t2 + t) * m1 + (3 * t2 - 2 * t3) * p2 + (t3 - t2) * m2;
+            }
+            static double Spline(double p0, double p1, double p2, double p3, double t) => Curve(p1, p2, Slope(p1 - p0, p2 - p1), Slope(p2 - p1, p3 - p2), t);
+            // The slopes along the rows, one per height: the same for every point asked for, and the mesher asks for
+            // millions. (Not in the outermost columns, where a neighbour is missing: there they are worked out as asked.)
+            var along = new double[heights.Length];
+            for (var rr = 0; rr < grid.Rows; rr++)
+                for (var cc = 1; cc + 1 < grid.Columns; cc++)
+                {
+                    var i = rr * grid.Columns + cc;
+                    along[i] = Slope((double)heights[i] - heights[i - 1], (double)heights[i + 1] - heights[i]);
+                }
             float Smoothly(float x, float z)
             {
                 double fx = (x - grid.X0) / grid.Cell, fz = (z - grid.Z0) / grid.Cell;
                 int c = (int)Math.Floor(fx), r = (int)Math.Floor(fz);
                 double u = fx - c, w = fz - r;
-                double H(int cc, int rr) => heights[Math.Clamp(rr, 0, grid.Rows - 1) * grid.Columns + Math.Clamp(cc, 0, grid.Columns - 1)];
-                // (A smooth curve through the heights, as steep at each one as the line between its neighbours, but no
-                // steeper than three times the gentler step beside it: at the top of a cliff the curve else swings up
-                // over the plateau before it falls, a rim of spikes along the cliff's edge, and under its foot too.)
-                static double Slope(double a, double b) { var most = 3 * Math.Min(Math.Abs(a), Math.Abs(b)); return Math.Clamp((a + b) / 2, -most, most); }
-                static double Spline(double p0, double p1, double p2, double p3, double t)
-                {
-                    double m1 = Slope(p1 - p0, p2 - p1), m2 = Slope(p2 - p1, p3 - p2), t2 = t * t, t3 = t2 * t;
-                    return (2 * t3 - 3 * t2 + 1) * p1 + (t3 - 2 * t2 + t) * m1 + (3 * t2 - 2 * t3) * p2 + (t3 - t2) * m2;
-                }
                 Span<double> across = stackalloc double[4];
-                for (var j = 0; j < 4; j++) across[j] = Spline(H(c - 1, r - 1 + j), H(c, r - 1 + j), H(c + 1, r - 1 + j), H(c + 2, r - 1 + j), u);
+                if (c >= 1 && c + 2 < grid.Columns && r >= 1 && r + 2 < grid.Rows)
+                    // (All sixteen heights are there: the slopes are at hand.)
+                    for (var j = 0; j < 4; j++)
+                    {
+                        var i = (r - 1 + j) * grid.Columns + c;
+                        across[j] = Curve(heights[i], heights[i + 1], along[i], along[i + 1], u);
+                    }
+                else
+                {
+                    double H(int cc, int rr) => heights[Math.Clamp(rr, 0, grid.Rows - 1) * grid.Columns + Math.Clamp(cc, 0, grid.Columns - 1)];
+                    for (var j = 0; j < 4; j++) across[j] = Spline(H(c - 1, r - 1 + j), H(c, r - 1 + j), H(c + 1, r - 1 + j), H(c + 2, r - 1 + j), u);
+                }
                 return (float)Spline(across[0], across[1], across[2], across[3], w);
             }
             float SmoothLand(Vector3 p) => p.Y - Smoothly(p.X, p.Z) - (dabsAt.Count == 0 ? 0 : Painted(p, false));
