@@ -910,7 +910,7 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
       }),
     })));
     profileFields(root, editor, s.index);
-    hint(root, "Drag the point to move it (Shift: keep height, Alt: height only, Ctrl: snap to 1 m). Drag the blue handles to shape the curve. "
+    hint(root, "Drag the point to move it on the main plane that faces you: over the ground seen from above, sideways and in height seen from the side (Shift: keep height, Alt: height only, Ctrl: snap to 1 m). Drag the blue handles to shape the curve. "
       + "Drag the orange ring to bank the road (Ctrl: 5° steps), or use Q / E. The road always rolls the shorter way "
       + "between two points, so a corkscrew is a few points stepping round (e.g. 0° → 120° → -120° → 0°). "
       + "[ / ] change the width (Shift: 4 m); "
@@ -1072,10 +1072,10 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
     if (editor.library && !editor.library.has(b().name))
       hint(root, "This block is not in the local block library, so it shows as a box. The game still places it by name.");
     hint(root, b().free
-      ? "Free block: drag it to move it on its height (snap mode: on the grid; Ctrl: ignore snapping). R turns it 15° "
+      ? "Free block: drag it to move it, over the ground seen from above, sideways and in height seen from the side (snap mode: on the grid; Ctrl: ignore snapping). R turns it 15° "
         + "(Shift+R back), PgUp / PgDn raise or lower it (by the vertical snap step, or 1 m). X / Y / Z are its origin corner. "
         + "Tab (or Free) turns it back into a grid block at the nearest cell."
-      : "Drag the selected block to move it by cells. R turns it (Shift+R back), PgUp / PgDn change its level (8 m), "
+      : "Drag the selected block to move it by cells, and seen from the side also by levels. R turns it (Shift+R back), PgUp / PgDn change its level (8 m), "
         + "Del removes it. Cells are 32 m from the map center; level 0 is the ground (the block's ground variant). "
         + "Tab (or Free) turns it into a free block, which can be anywhere and at any angle.");
   } else if (s?.kind === "points") {
@@ -1084,7 +1084,7 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
       { label: "Deselect", onClick: () => editor.select(null) },
       { label: "Delete", onClick: removePoint },
     ]);
-    hint(root, "Drag one of them to move them all (Shift: keep the height, Alt: height only). [ / ] change their width, "
+    hint(root, "Drag one of them to move them all, on the main plane that faces you (Shift: keep the height, Alt: height only). [ / ] change their width, "
       + "Q / E their bank, M smooths around them, Del removes them. Shift+click a point to add or remove it, drag a "
       + "rectangle to select (Shift: add, Ctrl: remove).");
   } else if (s?.kind === "blocks") {
@@ -1099,7 +1099,7 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
       { label: "Delete", onClick: removePoint },
     ]);
     hint(root, "Drag one of them to move them all (by whole cells as long as a grid block is among them). PgUp / PgDn "
-      + "or Ctrl+wheel raise or lower them all, Del removes them. Shift+click a block to add or remove it, drag a rectangle "
+      + "raise or lower them all, as does dragging them seen from the side; Del removes them. Shift+click a block to add or remove it, drag a rectangle "
       + "to select (Shift: add, Ctrl: remove).");
   } else if (s?.kind === "item" && editor.map.items?.[s.index]) {
     // An item placed off the roads (on a game block): one of the map's items.

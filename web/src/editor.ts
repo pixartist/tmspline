@@ -73,7 +73,11 @@ const emptyView = (): TrackView => ({
   length: 0, triangles: 0, quality: null,
 });
 
-type MoveMode = "screen" | "horizontal" | "vertical";
+/**
+ * How a drag moves a point, a handle or a block: on the main plane (ground, or one of the two upright ones) that faces
+ * the camera most; on the ground plane whatever the view (Shift); or up and down only (Alt).
+ */
+type MoveMode = "plane" | "horizontal" | "vertical";
 
 /**
  * A spot on a mesh the user pinned (Pin mode) to point at it exactly: where the click hit, the triangle there, and what
@@ -103,13 +107,17 @@ interface Drag {
   startY: number;
   /** Becomes true once the pointer moved far enough to count as a drag (and an undo step was recorded). */
   moved: boolean;
-  /** Move drags: free in the screen plane, height kept (Shift) or height only (Alt). */
+  /** Move drags: on the main plane facing the camera, height kept (Shift) or height only (Alt). */
   mode: MoveMode;
   plane: THREE.Plane;
+  /** Move drags on a main plane: the axis it is normal to (0 x, 1 y, 2 z), which the drag does not change. */
+  axis: number;
   /** Move drags: grabbed position minus the plane hit, so the object does not jump to the cursor. */
   offset: THREE.Vector3;
   /** Block drags: where the drag plane was first hit, and the moved blocks (the selected ones) as they were then. */
   blockStart?: { hit: THREE.Vector3; blocks: MovedBlock[] };
+  /** Block drags: the place on the block that was grabbed, from the block's origin (the drag's plane goes through it). */
+  grab?: THREE.Vector3;
   /** Bank drags: last ring-plane direction and the unsnapped bank. */
   lastDir?: THREE.Vector3;
   rawBank?: number;
@@ -193,6 +201,8 @@ const REACTOR_EFFECTS = [3, 4];
 const SCREEN_SIZE = 0.011;
 const OBJECT_MARKER = new THREE.OctahedronGeometry(1.1);
 const DRAG_THRESHOLD_PX = 3;
+/** Cell of the grid shown on the plane of a move drag, meters (a block level; four to a block cell). */
+const MOVE_GRID_CELL = 8;
 /** With an item in hand: a press dragged this far turns the item (less is still a click). */
 const TURN_DRAG_PX = 8;
 /** Degrees a turn drag goes by with Snap on (as Shift+Q / E), and per pixel where the turn's plane is seen edge on. */
@@ -423,6 +433,8 @@ export class Editor {
    */
   snapStep = 0;
   private snapGrid: THREE.GridHelper | null = null;
+  /** The grid shown on the plane of a move drag while it lasts. */
+  private moveGrid: THREE.GridHelper | null = null;
   /** Vanilla block meshes (development server only; null: blocks show as boxes). */
   library: VanillaLibrary | null = null;
   private readonly blocks = new BlockLayer();
@@ -1183,7 +1195,7 @@ export class Editor {
         else b.y = clamp(b.y + step, 0, MAX_BLOCK_LEVEL);
       }
     }, `blockLevel:${selected.join(",")}`);
-    // Raised while being dragged (button held, Ctrl+wheel): the drag goes on from the new height, not the one it started at.
+    // Raised while being dragged (button held, PgUp / PgDn): the drag goes on from the new height, not the one it started at.
     if (this.drag?.pick.kind === "block" && this.lastPointer) this.beginDragPlane(this.lastPointer);
     return true;
   }
@@ -2581,11 +2593,12 @@ export class Editor {
     const lines = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 33 : e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? 400 : 1;
     const delta = e.deltaY * lines;
     if (delta === 0) return;
-    // Ctrl+wheel: level of the block being placed or the selected block (wheel up = higher). Touchpads send many small
+    // Ctrl+wheel: level of the block being placed (wheel up = higher). Touchpads send many small
     // steps, so they add up to one level per notch-sized amount.
     // With an item in hand it turns the item instead, a fine step (15°) each (wheel up = to the right).
+    // (Blocks that are placed are raised by dragging them, seen from the side, or with PgUp / PgDn.)
     const turning = this.placeMode === "Item";
-    if ((e.ctrlKey || e.metaKey) && (turning || this.blockPlace || this.selectedBlocks().length > 0)) {
+    if ((e.ctrlKey || e.metaKey) && (turning || this.blockPlace)) {
       this.commitField();
       const step = (by: number) => void (turning ? this.turnPlacedItem(by, true) : this.raiseBlock(by));
       // A mouse wheel notch (one event of 50+ px) is one level; touchpad deltas add up to the same amount.
@@ -3062,7 +3075,7 @@ export class Editor {
 
     this.drag = {
       pick, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false,
-      mode: this.moveMode(e), plane: new THREE.Plane(), offset: new THREE.Vector3(),
+      mode: this.moveMode(e), plane: new THREE.Plane(), axis: 1, offset: new THREE.Vector3(),
     };
     this.beginDragPlane(e);
   }
@@ -3190,6 +3203,7 @@ export class Editor {
       try { this.renderer.domElement.releasePointerCapture(this.drag.pointerId); } catch { /* not captured */ }
       const { pick, moved } = this.drag;
       this.drag = null;
+      this.hideMoveGrid();
       if (pick.kind === "point" && !moved) this.selectPoints([pick.index], e.shiftKey ? "toggle" : "replace");
       this.orbit.enabled = true;
       this.label.hidden = true;
@@ -3359,7 +3373,57 @@ export class Editor {
   private moveMode(e: { shiftKey: boolean; altKey: boolean }): MoveMode {
     if (e.altKey || this.altDown) return "vertical";
     if (e.shiftKey || this.shiftDown) return "horizontal";
-    return "screen";
+    return "plane";
+  }
+
+  /**
+   * The plane a move drag goes on, through the grabbed place: the main plane (normal to x, y or z) that faces the
+   * camera most, so what is dragged moves along two world axes and never in depth; the ground plane with Shift; with
+   * Alt an upright plane towards the camera, of which only the height is taken.
+   */
+  private setMovePlane(drag: Drag, target: THREE.Vector3): void {
+    if (drag.mode === "vertical") {
+      const facing = new THREE.Vector3().subVectors(this.camera.position, target).setY(0);
+      if (facing.lengthSq() < 1e-6) facing.set(0, 0, 1);
+      drag.plane.setFromNormalAndCoplanarPoint(facing.normalize(), target);
+      return;
+    }
+    const view = this.camera.getWorldDirection(new THREE.Vector3());
+    const size = [Math.abs(view.x), Math.abs(view.y), Math.abs(view.z)];
+    drag.axis = drag.mode === "horizontal" ? 1 : size.indexOf(Math.max(...size));
+    drag.plane.setFromNormalAndCoplanarPoint(new THREE.Vector3().setComponent(drag.axis, 1), target);
+  }
+
+  /** A faint grid on the plane a move drag goes on (8 m cells, on the world's grid), so it shows which way things move. */
+  private showMoveGrid(drag: Drag, target: THREE.Vector3): void {
+    const key = drag.mode === "vertical" ? "" : `${drag.axis}:${target.getComponent(drag.axis).toFixed(3)}`;
+    if (this.moveGrid?.userData.key === key) return;
+    this.hideMoveGrid();
+    if (!key) return;
+    const cells = 2 * clamp(Math.ceil(this.camera.position.distanceTo(target) / MOVE_GRID_CELL), 4, 24);
+    const grid = new THREE.GridHelper(cells * MOVE_GRID_CELL, cells, 0xffffff, 0xffffff);
+    Object.assign(grid.material as THREE.Material, { transparent: true, opacity: 0.28, depthWrite: false });
+    if (drag.axis === 0) grid.rotation.z = Math.PI / 2;
+    else if (drag.axis === 2) grid.rotation.x = Math.PI / 2;
+    grid.position.copy(target).divideScalar(MOVE_GRID_CELL).round().multiplyScalar(MOVE_GRID_CELL).setComponent(drag.axis, target.getComponent(drag.axis));
+    grid.userData.key = key;
+    grid.renderOrder = 6;
+    this.scene.add(grid);
+    this.moveGrid = grid;
+  }
+
+  private hideMoveGrid(): void {
+    const grid = this.moveGrid;
+    if (!grid) return;
+    this.moveGrid = null;
+    this.scene.remove(grid);
+    grid.geometry.dispose();
+    (grid.material as THREE.Material).dispose();
+  }
+
+  /** What a move drag changes, for its label. */
+  private moveLabel(drag: Drag): string {
+    return drag.mode === "vertical" ? "height only" : ["Z and height", "level (X and Z)", "X and height"][drag.axis];
   }
 
   /** Shift / Alt switch the move constraint mid-drag. */
@@ -3404,8 +3468,10 @@ export class Editor {
     }
     if (drag.pick.kind === "item") return;
     if (drag.pick.kind === "block") {
-      // Moves on the block's own level, by whole cells.
-      drag.plane.setFromNormalAndCoplanarPoint(new THREE.Vector3(0, 1, 0), target);
+      // On the main plane facing the camera, as points: seen from above over the ground, from the side also up and down.
+      // The plane goes through the place on the block that was grabbed, so that place stays under the cursor.
+      drag.grab ??= (this.blockHit(ray)?.point.clone() ?? target.clone()).sub(target);
+      this.setMovePlane(drag, target.clone().add(drag.grab));
       const hit = ray.intersectPlane(drag.plane, new THREE.Vector3());
       const indices = this.selectedBlocks().includes(drag.pick.index) ? this.selectedBlocks() : [drag.pick.index];
       drag.blockStart = hit ? {
@@ -3423,17 +3489,7 @@ export class Editor {
       return;
     }
 
-    if (drag.mode === "screen") {
-      // Parallel to the screen through the grabbed object: it follows the cursor without moving in depth.
-      drag.plane.setFromNormalAndCoplanarPoint(this.camera.getWorldDirection(new THREE.Vector3()), target);
-    } else if (drag.mode === "vertical") {
-      // A vertical plane facing the camera through the grabbed object.
-      const facing = new THREE.Vector3().subVectors(this.camera.position, target).setY(0);
-      if (facing.lengthSq() < 1e-6) facing.set(0, 0, 1);
-      drag.plane.setFromNormalAndCoplanarPoint(facing.normalize(), target);
-    } else {
-      drag.plane.setFromNormalAndCoplanarPoint(new THREE.Vector3(0, 1, 0), target);
-    }
+    this.setMovePlane(drag, target);
     const hit = ray.intersectPlane(drag.plane, new THREE.Vector3());
     drag.offset = hit ? target.clone().sub(hit) : new THREE.Vector3();
   }
@@ -3475,17 +3531,19 @@ export class Editor {
     const moved = hit.add(drag.offset);
     // A plane seen nearly edge-on (horizontal moves from a low camera) can throw the hit far away; ignore those.
     if (moved.distanceTo(target) > this.camera.position.distanceTo(target) * 3) return;
-    if (drag.mode === "vertical") moved.set(target.x, moved.y, target.z);
-    else if (drag.mode === "horizontal") moved.y = target.y;
+    this.showMoveGrid(drag, target);
+    // What the drag does not move stays exactly as it is: the plane's own axis, or everything but the height.
+    const keep = () => {
+      if (drag.mode === "vertical") moved.set(target.x, moved.y, target.z);
+      else moved.setComponent(drag.axis, target.getComponent(drag.axis));
+    };
+    keep();
     // Snap mode moves points on the grid (at block road heights) and handles by grid steps; Ctrl ignores it. Without
     // snap mode Ctrl snaps to 1 m.
     const snap = this.snapStep > 0 && !e.ctrlKey;
-    if (drag.pick.kind === "point" && snap) {
-      const keepY = drag.mode === "horizontal" ? moved.y : null;
-      this.snappedPoint(moved);
-      if (keepY !== null) moved.y = keepY;
-      if (drag.mode === "vertical") moved.set(target.x, moved.y, target.z);
-    } else if (e.ctrlKey && this.snapStep === 0) moved.set(Math.round(moved.x), Math.round(moved.y), Math.round(moved.z));
+    if (drag.pick.kind === "point" && snap) this.snappedPoint(moved);
+    else if (e.ctrlKey && this.snapStep === 0) moved.set(Math.round(moved.x), Math.round(moved.y), Math.round(moved.z));
+    keep();
     const pos: Vec3 = [clampMap(moved.x), clamp(moved.y, Y_MIN, Y_MAX), clampMap(moved.z)];
 
     if (drag.pick.kind === "point") {
@@ -3498,19 +3556,18 @@ export class Editor {
         this.track.points[i].position = [clampMap(q[0] + step[0]), clamp(q[1] + step[1], Y_MIN, Y_MAX), clampMap(q[2] + step[2])];
       }
       p.position = pos;
-      this.showLabel(e, drag.mode === "horizontal" ? `Height locked ${pos[1].toFixed(1)} m` : `Height ${pos[1].toFixed(1)} m`);
+      this.showLabel(e, `Height ${pos[1].toFixed(1)} m — moving ${this.moveLabel(drag)}`);
     } else if (drag.pick.kind === "handle") {
       let handle = sub(pos, p.position);
       if (snap) {
         // Locked axes keep the handle's current value on them.
         const before = drag.pick.which === "in" ? p.handleIn : p.handleOut;
         handle = this.snappedHandle(handle);
-        if (drag.mode === "horizontal") handle[1] = before[1];
         if (drag.mode === "vertical") [handle[0], handle[2]] = [before[0], before[2]];
+        else handle[drag.axis] = before[drag.axis];
       }
       setHandle(p, drag.pick.which, handle);
-      if (snap) this.showLabel(e, `Handle ${handle.map((v) => v.toFixed(1)).join(", ")} m`);
-      else this.label.hidden = true;
+      this.showLabel(e, snap ? `Handle ${handle.map((v) => v.toFixed(1)).join(", ")} m` : `Handle: moving ${this.moveLabel(drag)}`);
     }
     this.changed(false);
   }
@@ -3524,14 +3581,20 @@ export class Editor {
     const start = drag.blockStart;
     const hit = this.rayFrom(e).ray.intersectPlane(drag.plane, new THREE.Vector3());
     if (!start || !hit || hit.distanceTo(this.camera.position) > 6000) return;
-    const { dx, dz, count, cells } = this.moveBlocks(start.blocks, drag.pick.index, hit.x - start.hit.x, 0, hit.z - start.hit.z,
-      !e.ctrlKey && this.snapStep > 0);
+    this.showMoveGrid(drag, start.hit);
+    // The step on the drag's plane: nothing along its own axis, or (Alt) up and down only.
+    const step = hit.sub(start.hit);
+    if (drag.mode === "vertical") step.set(0, step.y, 0);
+    else step.setComponent(drag.axis, 0);
+    const { dx, dy, dz, count, cells } = this.moveBlocks(start.blocks, drag.pick.index, step.x, step.y, step.z, !e.ctrlKey && this.snapStep > 0);
     const b = this.map.blocks[drag.pick.index];
     if (!b) return;
     const where = b.free && b.position
       ? `${b.position[0].toFixed(1)}, ${b.position[1].toFixed(1)}, ${b.position[2].toFixed(1)} m`
       : `cell ${b.x}, ${b.z} · level ${b.y}`;
-    this.showLabel(e, count > 1 ? `${count} blocks · moved ${dx.toFixed(cells ? 0 : 1)}, ${dz.toFixed(cells ? 0 : 1)} m` : `${b.name} · ${where}`);
+    const digits = cells ? 0 : 1;
+    this.showLabel(e, (count > 1 ? `${count} blocks · moved ${dx.toFixed(digits)}, ${dy.toFixed(digits)}, ${dz.toFixed(digits)} m` : `${b.name} · ${where}`)
+      + ` — moving ${this.moveLabel(drag)}`);
     this.syncBlocks();
     this.onChange();
   }
