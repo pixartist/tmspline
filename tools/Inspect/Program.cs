@@ -36,6 +36,26 @@ if (args[0] == "--mapitems")
     }
     return;
 }
+if (args[0] == "--prefabbox") { PrefabBox.Run(args.Skip(1)); return; }
+if (args[0] == "--itemlist")
+{
+    // Every item of a map, one per line (tab separated): name, colour, position, yaw/pitch/roll in degrees, flags, author.
+    foreach (var f in args.Skip(1))
+    {
+        var m = Gbx.ParseNode<CGameCtnChallenge>(f);
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        foreach (var o in m.AnchoredObjects ?? [])
+        {
+            var (p, r) = (o.AbsolutePositionInMap, o.YawPitchRoll);
+            const float deg = 180 / MathF.PI;
+            Console.WriteLine(string.Join("\t", o.ItemModel.Id, o.Color, string.Create(inv, $"{p.X:0.##} {p.Y:0.##} {p.Z:0.##}"),
+                string.Create(inv, $"{r.X * deg:0.#} {r.Y * deg:0.#} {r.Z * deg:0.#}"), $"0x{o.Flags:X}", o.ItemModel.Author, string.Create(inv, $"{o.PivotPosition.X:0.###} {o.PivotPosition.Y:0.###} {o.PivotPosition.Z:0.###}")));
+        }
+        foreach (var b in m.Blocks ?? [])
+            Console.WriteLine(string.Join("\t", "block " + b.Name, b.Color, b.IsFree ? b.AbsolutePositionInMap.ToString() : b.Coord.ToString(), b.Direction, $"0x{b.Flags:X}", b.IsGround ? "ground" : "air"));
+    }
+    return;
+}
 if (args[0] == "--itemprops")
 {
     // The plain properties of a map's items whose name contains the text: --itemprops <map> <text> [count].

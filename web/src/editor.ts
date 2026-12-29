@@ -8,6 +8,7 @@ import { buildPreview, buildTerrain, dabTerrain, type ObjectPlacement, type Prev
 import { BlockLayer, blockMatrix, blockSize, freeRotation, GROUND_ADAPTER_FLAG, occupiedCells, pillarColumns, SHADOW_Y, VanillaLibrary } from "./vanilla";
 import { generateScenery, landPieces, roadColumns, roadFootprint, type SceneryLandOptions } from "./scenery";
 import { ItemLayer } from "./items";
+import { DEFAULT_ITEM, itemLabel } from "./placeables";
 import { generateTerrain, terrainPieces, type TerrainDebug } from "./terrain";
 import { buildTerrainGrid, meshHeightAt, plantOnTerrain, terrainHeight } from "./ownTerrain";
 import {
@@ -126,7 +127,7 @@ const EFFECT_COLORS: Record<string, number> = {
 };
 
 /** Marker colors of track objects; markers of objects that cannot be built where they are turn red. */
-const OBJECT_COLORS: Record<TrackObjectKind, number> = { Pillar: 0xd8dce4, Hole: 0xff5fa0, Gap: 0xff9f1c, Bump: 0x6fd36f, Gate: 0xffd23f };
+const OBJECT_COLORS: Record<TrackObjectKind, number> = { Item: 0xd8dce4, Hole: 0xff5fa0, Gap: 0xff9f1c, Bump: 0x6fd36f, Gate: 0xffd23f };
 /**
  * A gate block (GateSpecial..., GateGameplay...) is a ring 32 m across standing in the middle of its block, its
  * opening 26.2 m (from 2.9 m to 29.1 m up). The road runs through it at the object's height in the ring: 3 m, on its
@@ -398,6 +399,8 @@ export class Editor {
   private pinGroup = new THREE.Group();
   /** Place mode: the next click on the road places an object of this kind there. */
   placeMode: TrackObjectKind | null = null;
+  /** Items: the game item (and its game colour) the next placed one is; the last one chosen or edited. */
+  placeItem: { name: string; color?: ItemColor } = { name: DEFAULT_ITEM };
   /** Block mode: clicks place this vanilla block (dir and level change with R and PgUp/PgDn). */
   blockPlace: { name: string; dir: number; level: number; free: boolean; yaw: number; lift: number; color: ItemColor } | null = null;
   /**
@@ -818,7 +821,7 @@ export class Editor {
         if (pin.what === "road") {
           const track = this.map.tracks.findIndex((t) => this.views.get(t)?.road === mesh);
           const view = this.views.get(this.map.tracks[track])!;
-          pin.road = { track, segment: view.roadSegments[hit.faceIndex!] };
+          pin.road = { track, segment: Math.max(0, view.roadSegments[hit.faceIndex!]) };
           const w = THREE.Triangle.getBarycoord(hit.point, a, b, c, new THREE.Vector3());
           const sc = view.surfaceCoords, { a: ia, b: ib, c: ic } = hit.face;
           if (w && sc.length > ic * 2 + 1) {
@@ -2458,8 +2461,12 @@ export class Editor {
         const v = this.views.get(t);
         const r = v?.road ? ray.intersectObject(v.road, false)[0] : undefined;
         if (r?.faceIndex == null || (best && best.distance <= r.distance)) return;
-        const pick: Pick = { kind: "segment", index: v!.roadSegments[r.faceIndex] };
-        if (track !== this.active) pick.track = track;
+        // An item's stand-in carries its object (-1 - index, see PlacedItems.Preview): it picks the item on the
+        // active track, on another track the segment the item stands on.
+        const tag = v!.roadSegments[r.faceIndex];
+        const pick: Pick = tag >= 0 ? { kind: "segment", index: tag }
+          : track === this.active ? { kind: "object", index: -1 - tag } : { kind: "segment", index: t.objects[-1 - tag]?.segment ?? 0 };
+        if (track !== this.active && pick.kind === "segment") pick.track = track;
         best = { distance: r.distance, pick };
       });
       const block = this.blockHit(ray.ray);
@@ -2751,7 +2758,12 @@ export class Editor {
       this.updatePlacePreview(e);
       const target = this.placeTarget, kind = this.placeMode;
       if (!target) return;
-      this.edit((t) => t.objects.push(newObject(kind, target.segment, target.at, target.offset)), true);
+      const like = this.placeItem;
+      this.edit((t) => {
+        const o = newObject(kind, target.segment, target.at, target.offset, like.name);
+        if (kind === "Item" && like.color && like.color !== "Default") o.color = like.color;
+        t.objects.push(o);
+      }, true);
       this.setPlaceMode(null);
       this.select({ kind: "object", index: this.track.objects.length - 1 });
       return;
@@ -2792,7 +2804,8 @@ export class Editor {
     // Shift+click elsewhere keeps the selected blocks (a missed shift+click should not lose a large selection).
     if (e.shiftKey && (this.selection?.kind === "blocks" || this.selection?.kind === "points")) return;
     if (pick?.kind === "segment" && pick.track !== undefined) this.setActive(pick.track);
-    this.select(pick?.kind === "segment" ? { kind: "segment", index: pick.index } : null);
+    // (An object here: an item picked by its stand-in.)
+    this.select(pick?.kind === "segment" ? { kind: "segment", index: pick.index } : pick?.kind === "object" ? { kind: "object", index: pick.index } : null);
   }
 
   private marqueeElement(): HTMLDivElement {
@@ -3100,7 +3113,8 @@ export class Editor {
     o.segment = segment;
     o.at = fraction;
     if (o.kind !== "Gap" && o.kind !== "Gate") o.offset = clamp(o.offset + step.dot(right), -256, 256);
-    this.showLabel(e, o.kind === "Gap" || o.kind === "Gate" ? `${o.kind} at ${distance.toFixed(1)} m` : `${o.kind} at ${distance.toFixed(1)} m, ${o.offset >= 0 ? "right" : "left"} ${Math.abs(o.offset).toFixed(1)} m`);
+    const what = o.kind === "Item" ? itemLabel(o.item) : o.kind;
+    this.showLabel(e, o.kind === "Gap" || o.kind === "Gate" ? `${what} at ${distance.toFixed(1)} m` : `${what} at ${distance.toFixed(1)} m, ${o.offset >= 0 ? "right" : "left"} ${Math.abs(o.offset).toFixed(1)} m`);
     this.changed(false);
   }
 
@@ -3152,7 +3166,7 @@ export class Editor {
     this.placeTarget = { segment, at, offset: hit.across };
     this.insertMarker.position.copy(hit.point);
     this.insertMarker.visible = true;
-    this.showLabel(e, `Click to place a ${this.placeMode.toLowerCase()}`);
+    this.showLabel(e, this.placeMode === "Item" ? `Click to place: ${itemLabel(this.placeItem.name)}` : `Click to place a ${this.placeMode.toLowerCase()}`);
   }
 
   /** Moves the insert marker to the point on the track's center line closest to where the cursor hits the road. */
@@ -3386,6 +3400,12 @@ export class Editor {
         const gate = new THREE.MeshStandardMaterial({ color: GATE_COLORS[effect] ?? 0xffffff, roughness: 0.6 });
         this.roadMaterials.set(name, gate);
         return gate;
+      }
+      // Stand-ins of the game's items ("Item_RRGGBB", PlacedItems.Preview): plain, in that colour.
+      if (surface === "Item") {
+        const item = new THREE.MeshStandardMaterial({ color: parseInt(effect ?? "8C9096", 16), roughness: 0.7, side: THREE.DoubleSide });
+        this.roadMaterials.set(name, item);
+        return item;
       }
       // Boost decals only matter in game; the tinted road and the arrows already show the boost here.
       if (surface === "Decal") {

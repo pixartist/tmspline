@@ -1,4 +1,4 @@
-using TmSpline.Core.Geometry;
+﻿using TmSpline.Core.Geometry;
 
 namespace TmSpline.Core.Model;
 
@@ -304,6 +304,12 @@ public enum TrackObjectKind
     Bump,
     /// <summary>One of the game's own gates round the road: an effect (as the road's effects) or another car (GateObjects).</summary>
     Gate,
+    /// <summary>
+    /// One of the game's items standing on the road (<see cref="TrackObject.Item"/>, from the PlaceableItems catalogue):
+    /// obstacles, barriers, lights, inflatables ... What <see cref="Pillar"/> grew into: a pillar is the item
+    /// ObstaclePillar of its size (PlacedItems.ItemOf), so maps from before load and export as they did.
+    /// </summary>
+    Item,
 }
 
 /// <summary>How a gate object looks: our own gate, the game's flat gate block or the game's ring block.</summary>
@@ -335,8 +341,17 @@ public sealed class TrackObject
     public double Width { get; set; } = 4;
     /// <summary>Pillars: how far they stand up from the road, in meters.</summary>
     public double Height { get; set; } = 4;
-    /// <summary>Pillars: the game item's colour.</summary>
+    /// <summary>Pillars and items: the game item's colour (the game's colour setting; Default: the item's own look).</summary>
     public ItemColor Color { get; set; }
+    /// <summary>
+    /// Items: which of the game's items, by the name the game saves it under (a name of the PlaceableItems catalogue).
+    /// Items that differ only in size, motion or colour variant are one kind in the editor: its options pick the name.
+    /// </summary>
+    public string Item { get; set; } = "ObstaclePillar2m";
+    /// <summary>Items: turned about the road's normal, in degrees (0: the item's +Z along the road; positive: to the right).</summary>
+    public double Turn { get; set; }
+    /// <summary>Items: lifted off the road along its normal, in meters (negative: sunk into it).</summary>
+    public double Raise { get; set; }
     /// <summary>
     /// Gates: which. An effect or a car (a key of GateObjects), or a race gate: Start, Checkpoint, Finish, StartFinish
     /// (WaypointBuilder; until 0.7.0 those stood on the spline's points, TrackPoint.Waypoint, which is still read).

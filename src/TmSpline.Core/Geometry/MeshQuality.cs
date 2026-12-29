@@ -108,7 +108,7 @@ public static class MeshQualities
         meshes.AddRange(RoadMeshBuilder.Build(track, rings, Vec3d.Zero, prefix + "Road", settings));
         meshes.AddRange(WaypointBuilder.Build(track, rings, Vec3d.Zero, settings, prefix + "Gate"));
         meshes.AddRange(GateObjects.Custom(track, rings, TrackSampler.SegmentStarts(track), Vec3d.Zero, settings, prefix + "EffectGate"));
-        // Pillars are the game's own items (see GamePillars), not part of the custom meshes.
+        // Placed items are the game's own (see GameItems), not part of the custom meshes.
         return (rings, meshes);
     }
 
@@ -127,20 +127,20 @@ public static class MeshQualities
         return blocks;
     }
 
-    /// <summary>The game's items the tracks place: obstacle pillars (placed pillars) and curve signs (segment signs).</summary>
-    public static List<VanillaItem> GamePillars(TrackMap map, MeshQuality quality)
+    /// <summary>The game's items the tracks place: the placed items (PlacedItems; pillars among them) and curve signs (segment signs).</summary>
+    public static List<VanillaItem> GameItems(TrackMap map, MeshQuality quality)
     {
         var items = new List<VanillaItem>();
         foreach (var track in map.Tracks)
         {
             track.SyncSegments();
-            var pillars = track.Objects.Any(o => o.Kind == TrackObjectKind.Pillar);
+            var pillars = track.Objects.Any(o => o.Kind is TrackObjectKind.Pillar or TrackObjectKind.Item);
             var signs = track.Segments.Any(s => s.Signs != RoadSignKind.None);
             if (!pillars && !signs) continue;
             var rings = TrackSampler.Sample(track, Sampler(quality));
             if (rings.Count < 2) continue;
             var starts = TrackSampler.SegmentStarts(track);
-            if (pillars) items.AddRange(PillarBuilder.GameItems(track, rings, starts));
+            if (pillars) items.AddRange(PlacedItems.GameItems(track, rings, starts));
             if (signs) items.AddRange(SignBuilder.GameItems(track, rings, starts, new RoadMeshSettings()));
         }
         return items;

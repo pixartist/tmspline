@@ -45,15 +45,23 @@ export type PreviewQuality = 0 | 1;
 
 const worker = new Worker(new URL("./previewWorker.ts", import.meta.url), { type: "module" });
 const pending = new Map<number, { resolve: (bytes: Uint8Array) => void; reject: (err: Error) => void }>();
+const pendingText = new Map<number, { resolve: (text: string) => void; reject: (err: Error) => void }>();
 let nextId = 1;
 let ready: Promise<void> | null = null;
 let resolveReady: () => void = () => {};
 let rejectReady: (err: Error) => void = () => {};
 
 worker.onmessage = (e: MessageEvent) => {
-  const msg = e.data as { type: string; id?: number; bytes?: Uint8Array; message?: string };
+  const msg = e.data as { type: string; id?: number; bytes?: Uint8Array; text?: string; message?: string };
   if (msg.type === "ready") {
     resolveReady();
+    return;
+  }
+  const text = msg.id === undefined ? undefined : pendingText.get(msg.id);
+  if (text) {
+    pendingText.delete(msg.id!);
+    if (msg.type === "text") text.resolve(msg.text!);
+    else text.reject(new Error(msg.message));
     return;
   }
   const request = msg.id === undefined ? undefined : pending.get(msg.id);
@@ -72,6 +80,16 @@ export function loadCore(): Promise<void> {
     worker.postMessage({ type: "init" });
   });
   return ready;
+}
+
+/** The catalogue of placeable items as the core has it (PlaceableItems.Json); see placeables.ts. */
+export async function loadItemCatalogJson(): Promise<string> {
+  await loadCore();
+  const id = nextId++;
+  return new Promise<string>((resolve, reject) => {
+    pendingText.set(id, { resolve, reject });
+    worker.postMessage({ type: "items", id });
+  });
 }
 
 export async function buildPreview(track: Track, quality: PreviewQuality = 1): Promise<PreviewMesh> {

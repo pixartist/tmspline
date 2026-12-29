@@ -42,8 +42,9 @@ public static class PreviewMesh
             chunks.AddRange(WaypointBuilder.Build(track, rings, Vec3d.Zero, settings));
             // Effect and car gates of our own (the game's gate blocks are shown by the editor).
             chunks.AddRange(GateObjects.Custom(track, rings, segmentStarts, Vec3d.Zero, settings, "EffectGate"));
-            if (PillarBuilder.Build(track, rings, segmentStarts, Vec3d.Zero, settings) is { } pillars)
-                chunks.Add(pillars);
+            // Stand-ins for the game's items the export places (pillars and the other placed items).
+            if (PlacedItems.Preview(track, rings, segmentStarts) is { } items)
+                chunks.Add(items);
             // Stand-ins for the game's curve signs the export places.
             if (SignBuilder.Preview(track, rings, segmentStarts, settings) is { } signs)
                 chunks.Add(signs);

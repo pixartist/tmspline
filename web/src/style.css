@@ -21,6 +21,7 @@ header {
 }
 .logo { color: var(--accent); letter-spacing: 0.04em; }
 #toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+#toolbar .pair { display: inline-flex; align-items: center; gap: 4px; }
 #toolbar .sep { width: 1px; height: 20px; background: var(--line); margin: 0 6px; }
 
 button {

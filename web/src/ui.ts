@@ -6,6 +6,7 @@ import { DIRECTIONS, type BlockCatalogEntry } from "./vanilla";
 import { FORESTS, forestsOf, SCENERY_THEMES } from "./scenery";
 import { EDGE_DROP, OWN_TERRAIN_DEFAULTS } from "./ownTerrain";
 import { DriveLine } from "./drive";
+import { axisValues, DEFAULT_ITEM, hasColorVariants, itemCatalog, itemFamily, loadItemCatalog, withOption, type ItemCatalog } from "./placeables";
 
 /** Scenery panel settings (kept while the page is open). */
 /** The terrain brush (Off: the mouse edits as usual). */
@@ -188,7 +189,7 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
   smoothStrengthSlider(toolbar);
   separator();
   const placeTitles: Record<TrackObjectKind, string> = {
-    Pillar: "Click the road to put a pillar under it (P)",
+    Item: "Click the road to put one of the game's items there, the kind chosen beside this button: pillars, turnstiles, barriers, lights ... (P)",
     Hole: "Click the road to cut a hole into it (H)",
     Gap: "Click the road to leave a gap there, e.g. for a jump",
     Bump: "Click the road to put a bump (hump or dip) into it",
@@ -196,6 +197,25 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
   };
   const placeButtons = OBJECT_KINDS.map((kind) =>
     [kind, button(kind, placeTitles[kind], () => editor.setPlaceMode(editor.placeMode === kind ? null : kind))] as const);
+  // Which kind of item the Item button places; choosing one starts placing it.
+  const itemSelect = document.createElement("select");
+  itemSelect.title = "The kind of item to place (its size, shape and colour are set on the placed item; the next one is placed like the last)";
+  itemSelect.append(new Option("Pillar (round)", ""));
+  // (Kept together when the toolbar wraps.)
+  const itemPair = Object.assign(document.createElement("span"), { className: "pair" });
+  placeButtons[0][1].replaceWith(itemPair);
+  itemPair.append(placeButtons[0][1], itemSelect);
+  itemSelect.addEventListener("change", () => {
+    const family = itemCatalog()?.families.find((f) => f.key === itemSelect.value);
+    if (!family) return;
+    editor.placeItem = { name: lastItemOf.get(family.key) ?? family.items[0].name };
+    itemSelect.blur();
+    editor.setPlaceMode("Item");
+  });
+  void loadItemCatalog().then((catalog) => {
+    fillItemKinds(itemSelect, catalog);
+    editor.onChange();
+  }, (err) => console.warn("Item catalogue failed", err));
   separator();
   const palette = createBlockPalette(editor);
   const blocksButton = button("Blocks", "Place vanilla game blocks on the map grid or freely (B; Tab switches grid / free)", () => palette.toggle(blocksButton));
@@ -274,7 +294,7 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
     else if (key === "t") editor.addTrack();
     else if (key === "i") insertPoint();
     else if (key === "k" && import.meta.env.DEV) togglePins();
-    else if (key === "p") editor.setPlaceMode(editor.placeMode === "Pillar" ? null : "Pillar");
+    else if (key === "p") editor.setPlaceMode(editor.placeMode === "Item" ? null : "Item");
     else if (key === "h") editor.setPlaceMode(editor.placeMode === "Hole" ? null : "Hole");
     else if (key === "m") smooth(e.shiftKey);
     else if (key === "b") { e.preventDefault(); palette.toggle(blocksButton); }
@@ -355,6 +375,7 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
     pinButton.classList.toggle("active", editor.pinMode);
     insertButton.classList.toggle("active", editor.insertMode);
     for (const [kind, b] of placeButtons) b.classList.toggle("active", editor.placeMode === kind);
+    if (document.activeElement !== itemSelect) itemSelect.value = itemFamily(editor.placeItem.name)?.key ?? "";
     blocksButton.classList.toggle("active", !!editor.blockPlace || palette.isOpen);
     snapButton.classList.toggle("active", editor.snapStep > 0);
     snapButton.textContent = editor.snapStep > 0 ? `Snap ${editor.snapStep} m` : "Snap";
@@ -601,7 +622,7 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
   const obj = s?.kind === "object" ? t.objects[s.index] : undefined;
   const key = `${editor.active}/${editor.map.tracks.length}:${s?.kind}:${s && "index" in s ? s.index : ""}:${t.points.length}:${t.closed}:${seg?.surface}:${seg?.effect}:${seg?.borders}:${seg?.borderMaterial}:${seg?.underside}:${seg?.undersideMaterial}:${seg?.bumps}:${seg?.signs}`
     + `:${(s?.kind === "point" || s?.kind === "handle") ? `${t.points[s.index]?.borders}:${(t.points[s.index]?.edgeAnchor ?? 0) > 0}:${t.points[s.index]?.waypoint}:${editor.map.tracks.flatMap((tr) => tr.points.map((q) => q.checkpointGroup ?? 0)).join(",")}:${profileChoice}:${Object.keys(loadProfiles()).join("/")}` : ""}`
-    + `:${t.objects.length}:${obj?.kind}:${obj?.shape}:${obj?.look ?? ""}:${obj?.gate ?? ""}:${obj?.checkpointGroup ?? ""}:${editor.map.tracks.flatMap((tr) => tr.objects.map((q) => q.checkpointGroup ?? 0)).join(",")}:${t.closed}:${editor.map.blocks.length}:${!!editor.library}`
+    + `:${t.objects.length}:${obj?.kind}:${obj?.item ?? ""}:${!!itemCatalog()}:${obj?.shape}:${obj?.look ?? ""}:${obj?.gate ?? ""}:${obj?.checkpointGroup ?? ""}:${editor.map.tracks.flatMap((tr) => tr.objects.map((q) => q.checkpointGroup ?? 0)).join(",")}:${t.closed}:${editor.map.blocks.length}:${!!editor.library}`
     + `:${scenery.mode}:${scenery.hills}:${scenery.cliffs === 0}:${scenery.forest === "none"}:${!!editor.map.terrain}:${paint.brush}:${editor.map.environment ?? ""}`
     + `:${s?.kind === "block" ? !!editor.map.blocks[s.index]?.free : ""}:${s?.kind === "blocks" || s?.kind === "points" ? `${s.kind}${s.indices.join(",")}` : ""}`
     + `:pins${editor.pinMode}:${editor.pins.map((p) => p.n).join(",")}`;
@@ -1037,21 +1058,52 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
     const o = () => editor.track.objects[s.index];
     const set = (key: string, fn: (object: Track["objects"][number]) => void) =>
       editor.edit((tr) => fn(tr.objects[s.index]), false, `object${key}:${s.index}`);
-    section(obj.kind);
-    if (obj.kind === "Pillar") {
-      // The game's obstacle pillars: round, 7 m tall, in these thicknesses.
-      const sizes = ["2", "4", "8", "16"] as const;
-      const nearest = () => sizes.reduce((a, b) => (Math.abs(Math.log(o().width / +b)) < Math.abs(Math.log(o().width / +a)) ? b : a));
-      selectField(root, "Size", sizes, nearest, (v) => editor.edit((tr) => {
-        const x = tr.objects[s.index];
-        x.width = x.length = +v;
-      }), false, { 2: "2 m", 4: "4 m", 8: "8 m", 16: "16 m" });
+    const catalog = itemCatalog();
+    const entry = obj.kind === "Item" ? catalog?.byName.get(obj.item ?? DEFAULT_ITEM) : undefined;
+    section(obj.kind === "Item" ? entry?.family.label ?? "Item" : obj.kind);
+    if (obj.kind === "Item") {
+      // The game item it is: its kind, then the kind's options (each narrows down those after it), which pick the item.
+      const become = (name: string) => {
+        editor.edit((tr) => (tr.objects[s.index].item = name), true);
+        // The next item placed is like this one.
+        editor.placeItem = { name, color: o().color };
+        const family = itemFamily(name);
+        if (family) lastItemOf.set(family.key, name);
+        editor.onChange();
+      };
+      if (!catalog) hint(root, "Loading the items ...");
+      else {
+        const kind = document.createElement("select");
+        fillItemKinds(kind, catalog);
+        if (!entry) kind.prepend(new Option(`Unknown: ${obj.item}`, ""));
+        kind.value = entry?.family.key ?? "";
+        kind.addEventListener("change", () => {
+          const family = catalog.families.find((f) => f.key === kind.value);
+          if (family) become(lastItemOf.get(family.key) ?? family.items[0].name);
+        });
+        row(root, "Kind").appendChild(kind);
+      }
+      if (entry) {
+        const { family, item } = entry;
+        family.axes.forEach((axis, i) => {
+          if (axis.values.length < 2) return;
+          const values = axisValues(family, item, i);
+          selectField(root, axis.label, values.map((v) => v.value), () => item.options[i], (v) => become(withOption(family, item, i, v).name),
+            values.length < 2, Object.fromEntries(values.map((v) => [v.value, v.label])));
+        });
+      }
+      // The game's colour for the item; kinds that come in colours of their own (separate items) have that as "Color".
+      selectField(root, entry && hasColorVariants(entry.family) ? "Game color" : "Color", ITEM_COLORS, () => o().color ?? "Default", (v) => {
+        editor.edit((tr) => {
+          const x = tr.objects[s.index];
+          if (v === "Default") delete x.color;
+          else x.color = v as ItemColor;
+        });
+        editor.placeItem = { name: o().item ?? DEFAULT_ITEM, color: o().color };
+      });
       rangeField(root, "Offset m", -32, 32, 0.1, () => o().offset, (v) => set("Offset", (x) => (x.offset = v)), 256);
-      selectField(root, "Color", ITEM_COLORS, () => o().color ?? "Default", (v) => editor.edit((tr) => {
-        const x = tr.objects[s.index];
-        if (v === "Default") delete x.color;
-        else x.color = v as ItemColor;
-      }));
+      rangeField(root, "Turn °", -180, 180, 1, () => o().turn ?? 0, (v) => set("Turn", (x) => { if (v) x.turn = Math.max(-360, Math.min(360, v)); else delete x.turn; }), 360);
+      rangeField(root, "Raise m", -8, 32, 0.1, () => o().raise ?? 0, (v) => set("Raise", (x) => { if (v) x.raise = Math.max(-64, Math.min(256, v)); else delete x.raise; }), 256);
     } else if (obj.kind === "Gate") {
       // (Start / finish for laps only on a closed track, as before.)
       const kinds = Object.keys(GATES).filter((k) => k !== "StartFinish" || editor.track.closed || obj.gate === "StartFinish");
@@ -1117,10 +1169,16 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
     }
     buttonRow(root, [{ label: "Delete", onClick: removeObject(editor) }]);
     const placed = editor.placement(s.index)?.placed ?? true;
-    if (!placed && obj.kind !== "Gate") hint(root, obj.kind === "Pillar" ? "This pillar is not built: it stands in a gap." : "This gap has no length on the track.");
+    if (obj.kind === "Item" && catalog && !entry) hint(root, `This item is not built: the game item "${obj.item}" is not one of the kinds here. Choose a kind for it.`);
+    else if (!placed && obj.kind !== "Gate") hint(root, obj.kind === "Item" ? "This item is not built: it stands in a gap." : "This gap has no length on the track.");
     hint(root, {
-      Pillar: "Drag the marker to move the pillar. It exports as the game's own obstacle pillar (round, 7 m tall, 2 to 16 m "
-        + "thick), standing on the road upright to the surface (also on banked and bent road) and inside the driving surface.",
+      Item: `Click the item to select it, drag its marker to move it. It exports as the game's own item${entry ? ` (${entry.item.name})` : ""}, standing `
+        + "upright to the road's surface (also on banked and bent road), facing along the road unless turned. "
+        + (entry?.family.onRoad === false
+          ? "It may also stand beside the road: an offset past the road's edge puts it on the surface carried on flat. "
+          : "It stays inside the driving surface and is not built in a gap. ")
+        + "The editor shows a stand-in of its rough size and colour, not the game's model; how it sits is best checked in game "
+        + "(Raise lifts or sinks it). Not every item takes the game's colour.",
       Hole: "Drag the marker to move the hole along and across the road. It cuts through the road (and its boost marking) and "
         + "always stays inside the driving surface. Length runs along the road, width across it.",
       Gap: "Drag the marker to move the gap along the road. The road is left out over its whole width, with closed ends, "
@@ -1137,8 +1195,26 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
     }[obj.kind]);
   } else {
     hint(root, "Drag a point to move it, click it to show its handles and banking ring; Shift+click points or drag a rectangle to select several and move them together. Click the road to edit a segment. "
-      + "Ctrl+click the ground to extend the track. Pillar, Hole and Gap place things on the road. "
+      + "Ctrl+click the ground to extend the track. Item, Hole, Gap and Bump place things on the road. "
       + "Start, checkpoints and finish are gates you place on the road (Gate), or add them later in the game's editor.");
+  }
+}
+
+/** The item last used of each kind (by the kind's key): choosing the kind again takes it up. */
+const lastItemOf = new Map<string, string>();
+
+/** Fills a select with the kinds of items, under their headings. */
+function fillItemKinds(select: HTMLSelectElement, catalog: ItemCatalog): void {
+  select.replaceChildren();
+  const groups = new Map<string, HTMLOptGroupElement>();
+  for (const family of catalog.families) {
+    let group = groups.get(family.group);
+    if (!group) {
+      group = Object.assign(document.createElement("optgroup"), { label: family.group });
+      groups.set(family.group, group);
+      select.append(group);
+    }
+    group.append(new Option(family.label, family.key));
   }
 }
 
