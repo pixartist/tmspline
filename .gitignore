@@ -26,3 +26,6 @@ artifacts/
 
 # The hosted service's data (database, login keys, releases) when run from its project folder
 src/TmSpline.Cloud/data/
+
+# The conforming mesher's object files (deploy/build-conform.cmd)
+deploy/conform/build/

@@ -26,10 +26,17 @@ public static class MeshSimplifier
     /// Above 0: a vertex on an open border with two border neighbours, lying within this distance (metres) of the line
     /// between them, may be merged into one of them (the border then runs straight past it); else the borders stay.
     /// </param>
+    /// <param name="faceAllowed">Whether a triangle a merge would make may be there (null: any).</param>
     /// <param name="carry">Per-vertex flags carried along (a merged vertex has a flag where either had it), each replaced
     /// with the flags of the result's vertices.</param>
+    /// <param name="noFolds">
+    /// A merge is refused where it would fold the surface over: two triangles on an edge standing at more than a right
+    /// angle to each other afterwards, and more sharply than before. (Each triangle alone may turn by a good deal in a
+    /// merge; over several merges one can come to lie on its neighbour, within the error allowed, facing the other way.)
+    /// </param>
     public static AdaptiveMesh Simplify(AdaptiveMesh mesh, int targetTriangles, float maxError,
-        Func<Vector3, float>? maxEdge = null, Func<Vector3, bool>? allowed = null, float borderTolerance = 0, List<bool[]>? carry = null)
+        Func<Vector3, float>? maxEdge = null, Func<Vector3, bool>? allowed = null, float borderTolerance = 0, List<bool[]>? carry = null,
+        Func<Vector3, Vector3, Vector3, bool>? faceAllowed = null, bool noFolds = false)
     {
         var n = mesh.Positions.Count;
         var pos = mesh.Positions.Select(p => new Vector3(p.X, p.Y, p.Z)).ToArray();
@@ -123,6 +130,7 @@ public static class MeshSimplifier
         foreach (var key in edgeCount.Keys) Push((int)(key >> 32), (int)(key & 0xffffffff));
 
         var triangles = faces.Count;
+        var fan = new List<(int F, Vector3 Before, Vector3 After)>();
         HashSet<int> Ring(int v)
         {
             var set = new HashSet<int>();
@@ -173,7 +181,46 @@ public static class MeshSimplifier
                         // Squashed: thinner than a tenth of its longest side's height for an equilateral triangle.
                         var longestSide = MathF.Max((q1 - q0).LengthSquared(), MathF.Max((q2 - q1).LengthSquared(), (q0 - q2).LengthSquared()));
                         if (la < Squash * longestSide || Vector3.Dot(before, after) < 0.25f * before.Length() * la) { ok = false; break; }
+                        if (faceAllowed is not null && !faceAllowed(q0, q1, q2)) { ok = false; break; }
                     }
+            if (ok && noFolds)
+            {
+                // The triangles that stay round the two, as they face before and after.
+                fan.Clear();
+                foreach (var v in new[] { a, b })
+                    foreach (var f in around[v])
+                    {
+                        if (!alive[f]) continue;
+                        var face = faces[f];
+                        if (face.Contains(a) && face.Contains(b)) continue;
+                        Vector3 Moved(int i) => face[i] == a || face[i] == b ? at : pos[face[i]];
+                        fan.Add((f, Vector3.Normalize(Vector3.Cross(pos[face[1]] - pos[face[0]], pos[face[2]] - pos[face[0]])),
+                            Vector3.Normalize(Vector3.Cross(Moved(1) - Moved(0), Moved(2) - Moved(0)))));
+                    }
+                static bool Folds(float before, float after) => after < 0 && after < before - 0.01f;
+                for (var i = 0; i < fan.Count && ok; i++)
+                {
+                    var face = faces[fan[i].F];
+                    int u = -1, w = -1;
+                    foreach (var v in face) if (v != a && v != b) { if (u < 0) u = v; else w = v; }
+                    // Its neighbours round the merged vertex,
+                    for (var j = i + 1; j < fan.Count && ok; j++)
+                    {
+                        var other = faces[fan[j].F];
+                        if ((other.Contains(u) || other.Contains(w)) && Folds(Vector3.Dot(fan[i].Before, fan[j].Before), Vector3.Dot(fan[i].After, fan[j].After))) ok = false;
+                    }
+                    // and the one across its far side, which stays as it is.
+                    if (ok && w >= 0)
+                        foreach (var g in around[u])
+                        {
+                            if (!alive[g] || g == fan[i].F) continue;
+                            var other = faces[g];
+                            if (!other.Contains(w) || other.Contains(a) || other.Contains(b)) continue;
+                            var normal = Vector3.Normalize(Vector3.Cross(pos[other[1]] - pos[other[0]], pos[other[2]] - pos[other[0]]));
+                            if (Folds(Vector3.Dot(fan[i].Before, normal), Vector3.Dot(fan[i].After, normal))) { ok = false; break; }
+                        }
+                }
+            }
             if (!ok) continue;
 
             // Merge b into a.

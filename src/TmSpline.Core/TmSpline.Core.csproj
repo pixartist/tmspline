@@ -6,9 +6,16 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
-  <!-- The Manifold boolean library (deploy/build-manifold.cmd), next to the assembly on Windows builds. -->
+  <!-- Optimized in Debug builds too (the dev server runs one): the conforming terrain's field is small vector
+       arithmetic asked for millions of times, five times as slow when it is not inlined. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
+  <!-- The Manifold boolean library (deploy/build-manifold.cmd) and the conforming mesher (deploy/build-conform.cmd),
+       next to the assembly on Windows builds. -->
   <ItemGroup Condition="'$(RuntimeIdentifier)' != 'browser-wasm'">
-    <None Include="runtimes\win-x64\native\*.dll;runtimes\win-x64\native\Manifold-LICENSE.txt" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="runtimes\win-x64\native\*.dll;runtimes\win-x64\native\*-LICENSE.txt" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

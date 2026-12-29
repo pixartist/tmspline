@@ -1,0 +1,12 @@
+conform.dll is built from deploy/conform/conform.cpp of this project (deploy/build-conform.cmd) and contains code of
+these libraries, used as headers only:
+
+  CGAL 6.2.1 (https://www.cgal.org), its 3D mesh generation package (Mesh_3) and what that uses.
+    Mesh_3 is licensed under the GNU General Public License, version 3 or later; other parts of CGAL under the
+    GNU Lesser General Public License, version 3 or later. This project is GPL-3.0 itself (see LICENSE in its root),
+    and conform.dll is distributed under those terms, with its source in this repository.
+  Boost 1.88 (https://www.boost.org), Boost Software License 1.0.
+  Eigen 3.4.0 (https://eigen.tuxfamily.org), Mozilla Public License 2.0.
+
+The full texts: https://www.gnu.org/licenses/gpl-3.0.txt, https://www.gnu.org/licenses/lgpl-3.0.txt,
+https://www.boost.org/LICENSE_1_0.txt, https://www.mozilla.org/MPL/2.0/.
