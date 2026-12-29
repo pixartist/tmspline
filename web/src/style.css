@@ -113,6 +113,30 @@ dialog.export .importer p { margin: 4px 0 8px; }
 .controls-help.collapsed { width: auto; }
 .controls-help.collapsed dl { display: none; }
 
+/* The kinds of items (Item button, a placed item's Kind): a select with a drawing per kind. */
+.item-icon { display: inline-flex; flex: none; }
+.item-icon svg { display: block; }
+.item-menu-option .item-icon svg { width: 24px; height: 24px; }
+button.item-menu {
+  display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px; min-width: 0; text-align: left;
+  background: #1d2126;
+}
+button.item-menu:hover { background: #262b32; }
+.item-menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item-menu-caret { color: var(--muted); font-size: 11px; }
+.item-menu-panel {
+  position: fixed; z-index: 30; display: flex; flex-direction: column; padding: 4px; overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
+}
+.item-menu-group { padding: 8px 8px 3px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.item-menu-group:first-child { padding-top: 4px; }
+button.item-menu-option {
+  display: flex; align-items: center; gap: 8px; padding: 3px 12px 3px 8px; text-align: left; white-space: nowrap;
+  background: none; border: 0; flex: none;
+}
+button.item-menu-option:hover, button.item-menu-option:focus-visible { background: #3b434e; outline: none; }
+button.item-menu-option[aria-selected="true"] { background: #4a5563; }
+
 /* Cloud link (desktop app): sync state, Share, account. */
 .cloud { margin-left: auto; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .cloud-state, .app-version { color: var(--muted); font-size: 12px; }

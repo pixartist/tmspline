@@ -6,7 +6,8 @@ import { DIRECTIONS, type BlockCatalogEntry } from "./vanilla";
 import { FORESTS, forestsOf, SCENERY_THEMES } from "./scenery";
 import { EDGE_DROP, OWN_TERRAIN_DEFAULTS } from "./ownTerrain";
 import { DriveLine } from "./drive";
-import { axisValues, DEFAULT_ITEM, hasColorVariants, itemCatalog, itemFamily, loadItemCatalog, withOption, type ItemCatalog } from "./placeables";
+import { axisValues, DEFAULT_ITEM, hasColorVariants, itemCatalog, itemFamily, loadItemCatalog, withOption } from "./placeables";
+import { createItemMenu } from "./itemMenu";
 
 /** Scenery panel settings (kept while the page is open). */
 /** The terrain brush (Off: the mouse edits as usual). */
@@ -198,22 +199,17 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
   const placeButtons = OBJECT_KINDS.map((kind) =>
     [kind, button(kind, placeTitles[kind], () => editor.setPlaceMode(editor.placeMode === kind ? null : kind))] as const);
   // Which kind of item the Item button places; choosing one starts placing it.
-  const itemSelect = document.createElement("select");
-  itemSelect.title = "The kind of item to place (its size, shape and colour are set on the placed item; the next one is placed like the last)";
-  itemSelect.append(new Option("Pillar (round)", ""));
+  const itemKinds = createItemMenu("The kind of item to place (its size, shape and colour are set on the placed item; the next one is placed like the last)", (family) => {
+    editor.placeItem = { name: lastItemOf.get(family.key) ?? family.items[0].name };
+    editor.setPlaceMode("Item");
+  });
+  itemKinds.show("Pillar", "Pillar (round)");
   // (Kept together when the toolbar wraps.)
   const itemPair = Object.assign(document.createElement("span"), { className: "pair" });
   placeButtons[0][1].replaceWith(itemPair);
-  itemPair.append(placeButtons[0][1], itemSelect);
-  itemSelect.addEventListener("change", () => {
-    const family = itemCatalog()?.families.find((f) => f.key === itemSelect.value);
-    if (!family) return;
-    editor.placeItem = { name: lastItemOf.get(family.key) ?? family.items[0].name };
-    itemSelect.blur();
-    editor.setPlaceMode("Item");
-  });
+  itemPair.append(placeButtons[0][1], itemKinds.element);
   void loadItemCatalog().then((catalog) => {
-    fillItemKinds(itemSelect, catalog);
+    itemKinds.setCatalog(catalog);
     editor.onChange();
   }, (err) => console.warn("Item catalogue failed", err));
   separator();
@@ -375,7 +371,7 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
     pinButton.classList.toggle("active", editor.pinMode);
     insertButton.classList.toggle("active", editor.insertMode);
     for (const [kind, b] of placeButtons) b.classList.toggle("active", editor.placeMode === kind);
-    if (document.activeElement !== itemSelect) itemSelect.value = itemFamily(editor.placeItem.name)?.key ?? "";
+    itemKinds.show(itemFamily(editor.placeItem.name)?.key ?? "Pillar", "Pillar (round)");
     blocksButton.classList.toggle("active", !!editor.blockPlace || palette.isOpen);
     snapButton.classList.toggle("active", editor.snapStep > 0);
     snapButton.textContent = editor.snapStep > 0 ? `Snap ${editor.snapStep} m` : "Snap";
@@ -1073,15 +1069,10 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
       };
       if (!catalog) hint(root, "Loading the items ...");
       else {
-        const kind = document.createElement("select");
-        fillItemKinds(kind, catalog);
-        if (!entry) kind.prepend(new Option(`Unknown: ${obj.item}`, ""));
-        kind.value = entry?.family.key ?? "";
-        kind.addEventListener("change", () => {
-          const family = catalog.families.find((f) => f.key === kind.value);
-          if (family) become(lastItemOf.get(family.key) ?? family.items[0].name);
-        });
-        row(root, "Kind").appendChild(kind);
+        const kind = createItemMenu("The kind of item this is", (family) => become(lastItemOf.get(family.key) ?? family.items[0].name));
+        kind.setCatalog(catalog);
+        kind.show(entry?.family.key ?? "", `Unknown: ${obj.item}`);
+        row(root, "Kind").appendChild(kind.element);
       }
       if (entry) {
         const { family, item } = entry;
@@ -1202,21 +1193,6 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
 
 /** The item last used of each kind (by the kind's key): choosing the kind again takes it up. */
 const lastItemOf = new Map<string, string>();
-
-/** Fills a select with the kinds of items, under their headings. */
-function fillItemKinds(select: HTMLSelectElement, catalog: ItemCatalog): void {
-  select.replaceChildren();
-  const groups = new Map<string, HTMLOptGroupElement>();
-  for (const family of catalog.families) {
-    let group = groups.get(family.group);
-    if (!group) {
-      group = Object.assign(document.createElement("optgroup"), { label: family.group });
-      groups.set(family.group, group);
-      select.append(group);
-    }
-    group.append(new Option(family.label, family.key));
-  }
-}
 
 /** Deletes the selected object (Delete button in the object inspector). */
 const removeObject = (editor: Editor) => () => {
