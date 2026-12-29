@@ -85,6 +85,10 @@ internal sealed class ConformingTerrain
     private const double Cell = 4;
     /// <summary>Points across a road's driving surface per ring: a flat one, a curled one; points of the vault.</summary>
     private const int DeckFlat = 9, DeckCurled = 25, VaultFlat = 12, VaultCurled = 24;
+    /// <summary>More points of the outline on each side of a road with borders: the land's contact on the curb and two points in the curb, before the driving surface's edge.</summary>
+    private const int CurbPoints = 3;
+    /// <summary>How far apart a road's two contacts must be for the outline to go through its curbs at all (m); wholly so from twice that.</summary>
+    private const double CurbGap = 3;
     /// <summary>A road curled up until its two edges are this close has one edge there, the line between them (a closed pipe, a closed tube): the land cannot pass between them.</summary>
     private const double Seam = 0.5;
     /// <summary>The land is meshed this far beyond the grid's edge and cut back to it.</summary>
@@ -137,6 +141,8 @@ internal sealed class ConformingTerrain
         public Vec3d[][] Ends = [];
         /// <summary>Per ring: how far along its track, and the driving surface's width. The track's holes as (along, across) boxes.</summary>
         public double[] Distance = [], Width = [];
+        /// <summary>How many of the outline's points on each side lie between the land's contact and the driving surface's own points: CurbPoints, or 0 on a road without borders.</summary>
+        public int Curb;
         public List<(double D0, double D1, double S0, double S1)> Holes = [];
     }
 
@@ -171,6 +177,8 @@ internal sealed class ConformingTerrain
     {
         /// <summary>Over (+) or under the (lowered) driving surface, to its nearest point; how far that is from the surface's nearer edge (0: it is an edge); where across (0 left to 1 right).</summary>
         public double Over, Inset, Across;
+        /// <summary>How far over the free space's own outline (under it -): the driving surface's, and with borders the lines through the curbs. What the free space, and what is hidden in the road's body, go by.</summary>
+        public double Free;
         /// <summary>In the free space's outline; how far from the vault; from the nearer edge; how far along between the two rings.</summary>
         public bool Inside;
         public double Vault, Edge, T;
@@ -240,7 +248,24 @@ internal sealed class ConformingTerrain
             if (whole.Count < 3 || track.Segments.Count == 0) continue;
             // (A curled driving surface takes more points across.)
             var curled = whole.Any(r => Math.Abs(r.Curve) > 0.05);
-            var deck = curled ? DeckCurled : DeckFlat;
+            // Between the land's two contacts the free space's outline may nowhere leave the road's own body: what
+            // lies between it and the road's real faces counts as not the road's, and land there is land on the road.
+            // And where the outline has a hollow corner, the body must reach well beyond it: the land's triangles
+            // cut such a corner, by about as much as they may lie off the land's surface.
+            // With borders the contact is the curb's outer top corner, not the driving surface's edge. The outline
+            // goes from it along the curb's top half way in, down through the middle of the curb to the driving
+            // surface's level, under the curb's inner face to the driving surface's edge, and across (all lowered into
+            // the road as the rest is, see Dip): three more points on each side. So the land may fill the curb's outer
+            // half, and the hollow corner lies in the middle of the curb, under the deck's level.
+            // (A line from the contact straight to the driving surface's next point passes over the deck: the land
+            // under it showed beside the curb. One round the curb's top and inner face has its hollow corner at the
+            // face's foot, where the land's triangles cut it and show over the deck.)
+            // Those points say where the free space ends and no more. Where the road's back is, how far in from its
+            // edge a point lies and where an open cut begins all go by the driving surface alone, contact to contact
+            // (Cross): a curb's lines look out of the road's side, and the land beside a road is not behind it.
+            var across = curled ? DeckCurled : DeckFlat;
+            var curb = track.Segments.Any(s => s.Borders) ? CurbPoints : 0;
+            var deck = across + 2 * curb;
             var vault = curled ? VaultCurled : VaultFlat;
             var count = deck + vault;
             // A road is left out in its gaps: each stretch between them is a road of its own, with two open ends, and
@@ -258,7 +283,7 @@ internal sealed class ConformingTerrain
             foreach (var rings in stretches)
             {
             var n = rings.Count;
-            var run = new Run { Count = n, Deck = deck, Vault = vault, O = new Vec3d[n], T = new Vec3d[n], X = new Vec3d[n], Sign = new double[n], Outline = new Vec3d[n][],
+            var run = new Run { Count = n, Deck = deck, Vault = vault, Curb = curb, O = new Vec3d[n], T = new Vec3d[n], X = new Vec3d[n], Sign = new double[n], Outline = new Vec3d[n][],
                 PullLeft = new double[n], PullRight = new double[n], FromEnd = new double[n], OpenLeft = new double[n], OpenRight = new double[n], Level = new double[n], Wall = new double[n], Fill = new double[n], Dam = new double[n], Contact = [new Vec3d[n], new Vec3d[n]],
                 Distance = new double[n], Width = new double[n], Holes = holes };
             var surface = new Vec3d[n][];
@@ -284,21 +309,58 @@ internal sealed class ConformingTerrain
                 left -= normal * Vec3d.Dot(left - r.Position, normal);
                 right -= normal * Vec3d.Dot(right - r.Position, normal);
                 // (Curled up closed: one edge, between the two.)
-                if ((right - left).Length < Seam) left = right = (left + right) * 0.5;
+                var gap = (right - left).Length;
+                if (gap < Seam) left = right = (left + right) * 0.5;
                 run.Contact[0][k] = left;
                 run.Contact[1][k] = right;
                 var outline = run.Outline[k] = new Vec3d[count];
                 var real = surface[k] = new Vec3d[deck];
                 var normals = new Vec3d[deck];
-                for (var d = 0; d < deck; d++)
+                void Surface(int d, double part)
                 {
-                    var q = RoadMeshBuilder.SurfaceSample(r, (d / (double)(deck - 1) - 0.5) * r.Width);
+                    var q = RoadMeshBuilder.SurfaceSample(r, (part - 0.5) * r.Width);
                     real[d] = r.Position + World(q.X, q.Y);
                     normals[d] = World(q.NX, q.NY);
                 }
-                // (The surface's ends are the contacts: the same points, so the fields agree there.)
+                for (var d = 0; d < across; d++) Surface(curb + d, d / (double)(across - 1));
+                for (var side = 0; side < 2 && curb > 0; side++)
+                {
+                    // (From the outside in: the contact, the point on the curb's top half way in, the point under it
+                    // at the driving surface's edge level, then that edge, which is there already. Where there is no
+                    // curb, or a sliver of one, the contact is that edge: the points lie on the driving surface then,
+                    // a quarter of the way to its next point apart, in order.)
+                    int d0 = side == 0 ? 0 : deck - 1, step = side == 0 ? 1 : -1, sign = side == 0 ? -1 : 1;
+                    Surface(d0, side);
+                    var contact = side == 0 ? left : right;
+                    var frame = RoadMeshBuilder.CurbPoint(r, sign, 0, 0);
+                    Vec3d foot = r.Position + World(frame.X, frame.Y), outward = World(frame.TX, frame.TY) * sign, above = World(frame.NX, frame.NY);
+                    var thickness = Vec3d.Dot(contact - foot, outward);
+                    // (The driving surface's edge point too, which is the last of them: it moves in.)
+                    var quarter = 1.0 / ((CurbPoints + 1) * (across - 1));
+                    for (var i = 1; i <= CurbPoints; i++) Surface(d0 + i * step, side == 0 ? i * quarter : 1 - i * quarter);
+                    // (Not where a road curls up closed and its two curbs face one another: the land between them
+                    // would be a blade. The points go from the one place to the other as the road opens.)
+                    var open = Smooth(CurbGap, 2 * CurbGap, gap);
+                    if (thickness >= 0.05 && open > 0)
+                    {
+                        // (A curb past upright has its contact lower on its outer face: the top point no lower than a little over the one under it.)
+                        var core = foot + outward * (0.5 * thickness);
+                        void To(int d, Vec3d place, Vec3d normal)
+                        {
+                            real[d] += (place - real[d]) * open;
+                            normals[d] = (normals[d] + (normal - normals[d]) * open).Normalized();
+                        }
+                        // (real[d0] is the driving surface's edge still: the contact goes there below.)
+                        To(d0 + step, core + above * Math.Max(Vec3d.Dot(contact - foot, above), 0.1), above);
+                        To(d0 + 2 * step, core, above);
+                        To(d0 + 3 * step, real[d0], normals[d0]);
+                    }
+                }
+                // (The outline's ends are the contacts: the same points, so the fields agree there.)
                 real[0] = left;
                 real[deck - 1] = right;
+                // (The driving surface alone, contact to contact, as Cross has it: point i of `across`.)
+                int Own(int i) => i == 0 ? 0 : i == across - 1 ? deck - 1 : curb + i;
                 var along = new double[deck];
                 for (var d = 1; d < deck; d++) along[d] = along[d - 1] + (real[d] - real[d - 1]).Length;
                 for (var d = 0; d < deck; d++)
@@ -314,10 +376,10 @@ internal sealed class ConformingTerrain
                 // (A road curled up closed has no line from edge to edge: its own right instead.)
                 c = length >= Seam ? chord / length : r.Right;
                 up = Vec3d.Cross(normal, c);
-                if (Vec3d.Dot(up, normals[deck / 2]) < 0) up = -up;
+                if (Vec3d.Dot(up, normals[Own(across / 2)]) < 0) up = -up;
                 // (How level the road lies across, driven on from above: only then is there a cut to lie open.)
                 level = Smooth(0.15, 0.35, Math.Sqrt(Math.Max(0, 1 - c.Y * c.Y))) * Smooth(0.15, 0.4, up.Y);
-                for (var d = 0; d < deck; d++) rise = Math.Max(rise, Vec3d.Dot(real[d] - left, up));
+                for (var i = 0; i < across; i++) rise = Math.Max(rise, Vec3d.Dot(real[Own(i)] - left, up));
                 if (convex)
                 {
                     // (As high over the surface as the other vault is over a flat road: the two are one shape there.)
@@ -325,10 +387,10 @@ internal sealed class ConformingTerrain
                     for (var v = 0; v < vault; v++)
                     {
                         var cos = Math.Cos(Math.PI * (v + 1) / (vault + 1));
-                        var at = (1 + cos) / 2 * (deck - 1);
-                        var d = Math.Min((int)at, deck - 2);
-                        var out_ = Vec3d.Lerp(normals[d], normals[d + 1], at - d).Normalized();
-                        outline[deck + v] = Vec3d.Lerp(real[d], real[d + 1], at - d) + out_ * (height * Math.Sqrt(Math.Sqrt(1 - cos * cos * cos * cos)));
+                        var at = (1 + cos) / 2 * (across - 1);
+                        var i = Math.Min((int)at, across - 2);
+                        var out_ = Vec3d.Lerp(normals[Own(i)], normals[Own(i + 1)], at - i).Normalized();
+                        outline[deck + v] = Vec3d.Lerp(real[Own(i)], real[Own(i + 1)], at - i) + out_ * (height * Math.Sqrt(Math.Sqrt(1 - cos * cos * cos * cos)));
                     }
                 }
                 else if (length < Seam) { for (var v = 0; v < vault; v++) outline[deck + v] = middle; }   // a closed pipe: its inside
@@ -354,14 +416,14 @@ internal sealed class ConformingTerrain
                 var sky = new Vec3d(Vec3d.Dot(c, new Vec3d(0, 1, 0)), Vec3d.Dot(up, new Vec3d(0, 1, 0)), 0);
                 if (convex && sky.X * sky.X + sky.Y * sky.Y > 0.04)
                 {
-                    for (var d = 0; d < deck; d++) { sx[d] = Vec3d.Dot(real[d] - left, c); sy[d] = Vec3d.Dot(real[d] - left, up); }
+                    for (var i = 0; i < across; i++) { sx[i] = Vec3d.Dot(real[Own(i)] - left, c); sy[i] = Vec3d.Dot(real[Own(i)] - left, up); }
                     var l = Math.Sqrt(sky.X * sky.X + sky.Y * sky.Y);
                     double hx = sky.Y / l, hy = -sky.X / l;
                     if (hx < 0) { hx = -hx; hy = -hy; }
-                    var (wl, wlx, wly) = Widest(sx, sy, deck, -hx, -hy);
-                    var (wr, wrx, wry) = Widest(sx, sy, deck, hx, hy);
+                    var (wl, wlx, wly) = Widest(sx, sy, across, -hx, -hy);
+                    var (wr, wrx, wry) = Widest(sx, sy, across, hx, hy);
                     if (wl > 0 && wr > wl) sideLeft = Ground(left + c * wlx + up * wly);
-                    if (wr < deck - 1 && wr > wl) sideRight = Ground(left + c * wrx + up * wry);
+                    if (wr < across - 1 && wr > wl) sideRight = Ground(left + c * wrx + up * wry);
                 }
                 run.Level[k] = level;
                 run.OpenLeft[k] = level * (1 - Smooth(CutFrom, CutTo, -sideLeft));
@@ -782,30 +844,49 @@ internal sealed class ConformingTerrain
             double ex = x[j + 1] - x[j], ey = y[j + 1] - y[j];
             side = ex * -y[j] - ey * -x[j] >= 0 ? 1 : -1;
         }
-        var least = Math.Sqrt(best);
-        section.Over = side * least;
-        // Where on the surface that is, and which way its back looks there: not of the nearest line alone (behind a
+        section.Free = side * Math.Sqrt(best);
+        // All else goes by the driving surface alone, from contact to contact as on a road without curbs (`flat`
+        // points): the outline's lines through a curb say where the free space ends, not where the road's back is
+        // (their backs look out of the road's side), nor which way the road lies.
+        int curb = run.Curb, flat = deck - 2 * curb;
+        Span<double> fx = stackalloc double[flat + 4], fy = stackalloc double[flat + 4];
+        fx[0] = x[0]; fy[0] = y[0]; fx[flat - 1] = x[deck - 1]; fy[flat - 1] = y[deck - 1];
+        for (var i = 1; i + 1 < flat; i++) { fx[i] = x[curb + i]; fy[i] = y[curb + i]; }
+        // Where on the surface the point is, and which way its back looks there: not of the nearest line alone (behind a
         // surface that bends, the nearest point jumps from line to line, and whatever goes by it would jump with it:
         // flakes of land), but of all the lines about as near, each by how little further off it is.
         {
+            Span<double> near = stackalloc double[flat - 1], where = stackalloc double[flat - 1];
+            if (curb > 0) Lines(fx, fy, 0, flat - 1, near, where);
+            else { nearest.CopyTo(near); along.CopyTo(where); }
+            double least = double.MaxValue, back = 1;
+            for (var j = 0; j + 1 < flat; j++)
+            {
+                if (near[j] >= least) continue;
+                least = near[j];
+                double ex = fx[j + 1] - fx[j], ey = fy[j + 1] - fy[j];
+                back = ex * -fy[j] - ey * -fx[j] >= 0 ? 1 : -1;
+            }
+            least = Math.Sqrt(least);
+            section.Over = back * least;
             double sum = 0, at = 0, inset = 0, backUp = 0;
             var limit = (least + Soft) * (least + Soft);
-            for (var j = 0; j + 1 < deck; j++)
+            for (var j = 0; j + 1 < flat; j++)
             {
-                if (nearest[j] >= limit) continue;
-                var w = 1 - (Math.Sqrt(nearest[j]) - least) / Soft;
+                if (near[j] >= limit) continue;
+                var w = 1 - (Math.Sqrt(near[j]) - least) / Soft;
                 w *= w;
-                double ex = x[j + 1] - x[j], ey = y[j + 1] - y[j], l2 = ex * ex + ey * ey, h = along[j];
-                double cx = x[j] + ex * h, cy = y[j] + ey * h;
+                double ex = fx[j + 1] - fx[j], ey = fy[j + 1] - fy[j], l2 = ex * ex + ey * ey, h = where[j];
+                double cx = fx[j] + ex * h, cy = fy[j] + ey * h;
                 sum += w;
                 at += w * (j + h);
-                if (j + h > 0 && j + h < deck - 1)
-                    inset += w * Math.Min(Math.Sqrt((cx - x[0]) * (cx - x[0]) + (cy - y[0]) * (cy - y[0])),
-                        Math.Sqrt((cx - x[deck - 1]) * (cx - x[deck - 1]) + (cy - y[deck - 1]) * (cy - y[deck - 1])));
+                if (j + h > 0 && j + h < flat - 1)
+                    inset += w * Math.Min(Math.Sqrt((cx - fx[0]) * (cx - fx[0]) + (cy - fy[0]) * (cy - fy[0])),
+                        Math.Sqrt((cx - fx[flat - 1]) * (cx - fx[flat - 1]) + (cy - fy[flat - 1]) * (cy - fy[flat - 1])));
                 if (l2 > 1e-18) { var il = 1 / Math.Sqrt(l2); backUp += w * (ey * il * right.Y - ex * il * up.Y); } else backUp -= w * up.Y;
             }
             section.BackUp = backUp / sum;
-            section.Across = at / sum / (deck - 1);
+            section.Across = at / sum / (flat - 1);
             section.Inset = inset / sum;
         }
         // The free space's outline: in it or not (by the crossings of a ray to the right), and how far from the vault.
@@ -852,12 +933,12 @@ internal sealed class ConformingTerrain
         {
             ux /= ul; uy /= ul;
             double hx = uy, hy = -ux;   // level, to the right
-            var rightwards = hx * (x[deck - 1] - x[0]) + hy * (y[deck - 1] - y[0]);
+            var rightwards = hx * (fx[flat - 1] - fx[0]) + hy * (fy[flat - 1] - fy[0]);
             if (Math.Abs(rightwards) < 1e-9 ? hx < 0 : rightwards < 0) { hx = -hx; hy = -hy; }
             // The road's two sides as seen from above: its edges, or where it is widest (Widest).
-            var (wl, wlx, wly) = Widest(x, y, deck, -hx, -hy);
-            var (wr, wrx, wry) = Widest(x, y, deck, hx, hy);
-            if (wr <= wl) { wl = 0; wlx = x[0]; wly = y[0]; wr = deck - 1; wrx = x[deck - 1]; wry = y[deck - 1]; }
+            var (wl, wlx, wly) = Widest(fx, fy, flat, -hx, -hy);
+            var (wr, wrx, wry) = Widest(fx, fy, flat, hx, hy);
+            if (wr <= wl) { wl = 0; wlx = fx[0]; wly = fy[0]; wr = flat - 1; wrx = fx[flat - 1]; wry = fy[flat - 1]; }
             // (On each side: from far up the cut's wall down its slope, along its verge to the road's side and on to
             // the driving surface's next point. Between the two sides the driving surface itself.)
             const double far = 200;
@@ -866,30 +947,30 @@ internal sealed class ConformingTerrain
             var slope = 1 - (run.Wall[k] + (run.Wall[k + 1] - run.Wall[k]) * t);
             double verge = Math.Max(Verge * slope, 0.01), reach = CutReach * slope;
             Span<double> lx = stackalloc double[5], ly = stackalloc double[5];
-            lx[3] = wlx; ly[3] = wly; lx[4] = x[wl + 1]; ly[4] = y[wl + 1];
+            lx[3] = wlx; ly[3] = wly; lx[4] = fx[wl + 1]; ly[4] = fy[wl + 1];
             lx[2] = wlx - hx * verge; ly[2] = wly - hy * verge;
             lx[1] = lx[2] - hx * reach + ux * CutReach * CutSlope; ly[1] = ly[2] - hy * reach + uy * CutReach * CutSlope;
             lx[0] = lx[1] + ux * far; ly[0] = ly[1] + uy * far;
             var leftSide = Signed(lx, ly);
-            lx[0] = x[wr - 1]; ly[0] = y[wr - 1]; lx[1] = wrx; ly[1] = wry;
+            lx[0] = fx[wr - 1]; ly[0] = fy[wr - 1]; lx[1] = wrx; ly[1] = wry;
             lx[2] = lx[1] + hx * verge; ly[2] = ly[1] + hy * verge;
             lx[3] = lx[2] + hx * reach + ux * CutReach * CutSlope; ly[3] = ly[2] + hy * reach + uy * CutReach * CutSlope;
             lx[4] = lx[3] + ux * far; ly[4] = ly[3] + uy * far;
             var rightSide = Signed(lx, ly);
             var nearer = Math.Abs(leftSide) <= Math.Abs(rightSide) ? leftSide : rightSide;
-            if (wl == 0 && wr == deck - 1) section.Clear = Math.Abs(nearer) <= Math.Abs(section.Over) + 1e-12 ? nearer : section.Over;
+            if (wl == 0 && wr == flat - 1) section.Clear = Math.Abs(nearer) <= Math.Abs(section.Over) + 1e-12 ? nearer : section.Over;
             else
             {
                 // A road bulging out over its edges: the whole line as one, with only the part of the driving surface
                 // between the two sides (what is tucked in under them is not seen from above, and all the land under it
                 // would count as lying over the road).
-                Span<double> wx = stackalloc double[deck + 8], wy = stackalloc double[deck + 8];
+                Span<double> wx = stackalloc double[flat + 8], wy = stackalloc double[flat + 8];
                 var m = 0;
                 wx[m] = wlx - hx * (verge + reach) + ux * (CutReach * CutSlope + far); wy[m++] = wly - hy * (verge + reach) + uy * (CutReach * CutSlope + far);
                 wx[m] = wlx - hx * (verge + reach) + ux * CutReach * CutSlope; wy[m++] = wly - hy * (verge + reach) + uy * CutReach * CutSlope;
                 wx[m] = wlx - hx * verge; wy[m++] = wly - hy * verge;
                 wx[m] = wlx; wy[m++] = wly;
-                for (var j = wl + 1; j < wr; j++) { wx[m] = x[j]; wy[m++] = y[j]; }
+                for (var j = wl + 1; j < wr; j++) { wx[m] = fx[j]; wy[m++] = fy[j]; }
                 wx[m] = wrx; wy[m++] = wry;
                 wx[m] = wrx + hx * verge; wy[m++] = wry + hy * verge;
                 wx[m] = wrx + hx * (verge + reach) + ux * CutReach * CutSlope; wy[m++] = wry + hy * (verge + reach) + uy * CutReach * CutSlope;
@@ -1015,20 +1096,26 @@ internal sealed class ConformingTerrain
     {
         var cell = CellAt(p.X, p.Z);
         if (cell < 0) return new Sample(g, double.MaxValue);
-        var sample = Roads(p, g, cell);
+        var sample = Roads(p, g, cell, out var edge2);
         if (boxCells[cell] is not { } near) return sample;
         var (room, raw) = Blocks(p, near);
         if (room == double.MaxValue) return sample;
-        // The land with its roads less the blocks' free space, rounded where that leaves the hillside.
+        // The land with its roads less the blocks' free space, rounded where that leaves the hillside. No rounding at
+        // a road's edge (the rounding takes a little land away on both sides of the line it rounds, and with a block's
+        // free space close by the land no longer lay on the road's edge): its radius is no more than the way there.
         double b = -room, m = Math.Max(sample.F, b);
-        var h = Math.Max(Lip - Math.Abs(sample.F - b), 0) / Lip;
-        return new Sample(m + h * h * Lip * 0.25, Math.Min(sample.Room, raw));
+        var lip = edge2 < Lip * Lip ? Math.Sqrt(edge2) : Lip;
+        if (lip < 1e-9) return new Sample(m, Math.Min(sample.Room, raw));
+        var h = Math.Max(lip - Math.Abs(sample.F - b), 0) / lip;
+        return new Sample(m + h * h * lip * 0.25, Math.Min(sample.Room, raw));
     }
 
     /// <summary>The land with its roads at a point of a plan square.</summary>
-    private Sample Roads(in Vec3d p, double g, int cell)
+    /// <param name="edge2">How far the point is from the nearest piece the ground is shifted to (a road's edge, an open road's last line across), squared; large from Shoulder on.</param>
+    private Sample Roads(in Vec3d p, double g, int cell, out double edge2)
     {
         var land = g;
+        edge2 = double.MaxValue;
         // The ground shifted to the roads' edges: by what the nearest pieces' ground is off them, as much as the
         // nearest one says.
         if (pieceCells[cell] is { } near)
@@ -1043,6 +1130,7 @@ internal sealed class ConformingTerrain
                 var h = Math.Clamp((qx * s.AB.X + qy * s.AB.Y + qz * s.AB.Z) * s.Inv, 0, 1);
                 double dx = qx - h * s.AB.X, dy = qy - h * s.AB.Y, dz = qz - h * s.AB.Z, d2 = dx * dx + dy * dy + dz * dz;
                 if (d2 >= Shoulder * Shoulder) continue;
+                if (d2 < edge2) edge2 = d2;
                 var shift = s.Da + (s.Db - s.Da) * h;
                 // (Right at a piece: the ground's field at the very point on it, so the land passes through the piece exactly.)
                 if (d2 < 1) shift += (1 - Smooth(0.25, 1, d2)) * (Ground(new Vec3d(s.A.X + h * s.AB.X, s.A.Y + h * s.AB.Y, s.A.Z + h * s.AB.Z)) - shift);
@@ -1092,7 +1180,7 @@ internal sealed class ConformingTerrain
                 // The free space, its vault a little larger than needed (the land's triangles cut a hollow's corners by
                 // as much as they may lie off it), not so at the road's edges.
                 var more = margin * Smooth(0, 1, c.Edge);
-                double surface = Math.Abs(c.Over), raw = c.Inside ? -Math.Min(surface, c.Vault) : Math.Min(surface, c.Vault);
+                double surface = Math.Abs(c.Free), raw = c.Inside ? -Math.Min(surface, c.Vault) : Math.Min(surface, c.Vault);
                 var grown = c.Inside ? -Math.Min(surface, c.Vault + more) : Math.Min(surface, c.Vault - more);
                 // (An open road's free space ends at the plane the road ends at.)
                 raw = Math.Max(raw, -c.End);
@@ -1170,7 +1258,7 @@ internal sealed class ConformingTerrain
             if (p.Y < f.Lo || p.Y > f.Hi) continue;
             if (!Cross(runs[f.Run], f.K, p, out var c)) continue;
             // (Not beyond an open road's end: the land there is seen.)
-            if (c.End > -0.03 && c.Over < over && c.Over > -under && (c.Inset > inset || (inset < 0 && c.Edge < -inset))) return true;
+            if (c.End > -0.03 && c.Free < over && c.Free > -under && (c.Inset > inset || (inset < 0 && c.Edge < -inset))) return true;
         }
         return false;
     }
@@ -1226,7 +1314,10 @@ internal sealed class ConformingTerrain
             if (middle.Y < f.Lo || middle.Y > f.Hi) continue;
             var run = runs[f.Run];
             if (!Cross(run, f.K, middle, out var c) || c.End <= 0 || c.Over >= 3.5 || c.Over <= -3.5 || c.Inset <= 0) continue;
-            if (!Cross(run, f.K, ahead, out var d) || d.Over > c.Over + 0.04) return true;
+            // (Its middle in the free space, with its corners in the slab: it spans a hollow corner of the outline,
+            // which lies in the road's body (the one in a curb). Which way it looks says nothing there.)
+            if (c.Inside && c.Free > 0.04) return true;
+            if (!Cross(run, f.K, ahead, out var d) || d.Free > c.Free + 0.04) return true;
         }
         return false;
     }
@@ -1346,7 +1437,7 @@ internal sealed class ConformingTerrain
                     var run = terrain.runs[f.Run];
                     if (p.Y < f.Lo || p.Y > f.Hi) { continue; }
                     if (!Cross(run, f.K, p, out var c)) continue;
-                    Console.WriteLine($"  [probe] road {f.Run} ring {f.K} t {c.T:0.##}: over {c.Over:0.###} inset {c.Inset:0.##} across {c.Across:0.##} inside {c.Inside} vault {c.Vault:0.##} edge {c.Edge:0.##} | open {c.Open} clear {c.Clear:0.###} height {c.Height:0.##} beside {c.Beside} out {c.Out:0.##} rise {c.Rise:0.##} | gates L {run.OpenLeft[f.K]:0.##} R {run.OpenRight[f.K]:0.##} pull L {run.PullLeft[f.K]:0.##} R {run.PullRight[f.K]:0.##}");
+                    Console.WriteLine($"  [probe] road {f.Run} ring {f.K} t {c.T:0.##}: over {c.Over:0.###} free {c.Free:0.###} inset {c.Inset:0.##} across {c.Across:0.##} inside {c.Inside} vault {c.Vault:0.##} edge {c.Edge:0.##} | open {c.Open} clear {c.Clear:0.###} height {c.Height:0.##} beside {c.Beside} out {c.Out:0.##} rise {c.Rise:0.##} | gates L {run.OpenLeft[f.K]:0.##} R {run.OpenRight[f.K]:0.##} pull L {run.PullLeft[f.K]:0.##} R {run.PullRight[f.K]:0.##}");
                 }
         }
         // (Debug, TMSPLINE_CONFORM_COLUMN="x,z,y0,y1": the field up a plumb line, every 5 cm. The land's field must
@@ -1470,6 +1561,9 @@ internal sealed class ConformingTerrain
                 }
                 if (deepest < -0.05) over5++;
                 if (deepest < -0.25) { over25++; worst.Add((deepest, at)); }
+                // (TMSPLINE_CONFORM_DEEP=on lists them all: the free space includes the roads' own bodies, where the land is out of sight, so which of them show is for a check against the roads' meshes.)
+                if (deepest < -0.05 && Environment.GetEnvironmentVariable("TMSPLINE_CONFORM_DEEP") == "on")
+                    Console.WriteLine(FormattableString.Invariant($"  [deep] {-deepest:0.000} {at.X:0.000} {at.Y:0.000} {at.Z:0.000}"));
             }
             worst.Sort((x, y) => x.Depth.CompareTo(y.Depth));
             Console.WriteLine($"  [conform] triangles reaching into a road's free space: {over5} by more than 5 cm, {over25} by more than 25 cm" +
