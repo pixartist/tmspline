@@ -1379,8 +1379,8 @@ const BORDER_LABELS: Record<BorderChoice, string> = { None: "None", Simple: "Sim
 const BORDER_HINTS: Record<BorderChoice, string> = {
   None: "No borders here: they fade out from the previous point to this one and back in towards the next.",
   Simple: "A plain box on the road's edge: the lightest border.",
-  Road: "The curb of the game's road blocks: its lip reaches in over the road's edge, and the road runs on half a metre under it. "
-    + "It takes the same room as the simple border, but more triangles (a flat road gets about 40 % heavier).",
+  Road: "The curb of the game's road blocks: its lip reaches in over the road's edge, with the white bar in front of the recess under it, "
+    + "a lamp every 16 m and a bracket every 8 m. It takes the same room as the simple border, but about twice the triangles on a flat road.",
   Castle: "The stone kerb of the game's rally castle road: low, its top sloping away from the road.",
   Trim: "The flat strip along the game's open roads: 2 m wide and level with the road, so nothing holds the car on it.",
 };

@@ -13,7 +13,7 @@ import { attachItem, type Attachment } from "./attach";
 import { generateTerrain, terrainPieces, type TerrainDebug } from "./terrain";
 import { buildTerrainGrid, meshHeightAt, plantOnTerrain, terrainHeight } from "./ownTerrain";
 import {
-  add, appendPoint, deletePoint, GATES, gateLook, gatePanel, bezierAt, BLOCK_CELL, BLOCK_LEVEL, closestOnSegment, MAP_HALF_EXTENT, WORLD_HALF_EXTENT, newObject, newTrack, segmentBezier, splitSegment, wrapBank, normalize, setHandle, sub, syncSegments,
+  add, appendPoint, deletePoint, GATES, ITEM_COLORS, gateLook, gatePanel, bezierAt, BLOCK_CELL, BLOCK_LEVEL, closestOnSegment, MAP_HALF_EXTENT, WORLD_HALF_EXTENT, newObject, newTrack, segmentBezier, splitSegment, wrapBank, normalize, setHandle, sub, syncSegments,
   type ItemColor, type TerrainGrid, type TerrainSurface, type Track, type TrackMap, type TrackObject, type TrackObjectKind, type TrackPoint, type Vec3, type VanillaBlock, type VanillaItem,
 } from "./track";
 
@@ -130,7 +130,7 @@ const SURFACE_COLORS: Record<string, number> = {
   PlatformTech: 0xd6d8dc, PlatformDirt: 0x9b6a45, PlatformGrass: 0x5a9e3c, PlatformIce: 0xc6ecfa,
   PlatformPlastic: 0xf0c040, Wood: 0x8a5a33, Snow: 0xf4f7fa, Sand: 0xd9c38c, Grass: 0x4f8f2f,
   Magnet: 0x10102a, MagnetAccel: 0x1a1640, SuperMagnet: 0x261436,
-  Border: 0x3a3d44, BorderPlastic: 0xe8b020, BorderCastle: 0x8d8778, BorderTrim: 0xb9bcc2, Underside: 0x1a1b1e, Pillar: 0x8c9096, RoadWoodLine: 0xf4f4f4,
+  Border: 0x3a3d44, BorderPlastic: 0xe8b020, BorderCastle: 0x8d8778, BorderTrim: 0xb9bcc2, CurbLamp: 0xf2e6b8, CurbLampCase: 0x2a2c30, CurbBracket: 0x2a2c30, Underside: 0x1a1b1e, Pillar: 0x8c9096, RoadWoodLine: 0xf4f4f4,
 };
 
 /** Tint for boost surfaces, keyed by the material name suffix from the core (e.g. "RoadTech_Turbo"). */
@@ -171,7 +171,7 @@ const COLORS = {
 /** Materials that are not the driving surface (their UVs are not along/across the road). */
 /** Same as RoadMeshSettings.RoadTextureInset in the core (Road* surfaces only). */
 const ROAD_TEXTURE_INSET = 0.1;
-const NO_GRID_SURFACES = { Border: 1, BorderPlastic: 1, BorderCastle: 1, BorderTrim: 1, Underside: 1, Pillar: 1 };
+const NO_GRID_SURFACES = { Border: 1, BorderPlastic: 1, BorderCastle: 1, BorderTrim: 1, CurbLamp: 1, CurbLampCase: 1, CurbBracket: 1, Underside: 1, Pillar: 1 };
 
 /**
  * Draws grid lines on a road material from the "gridUv" attribute (U = distance / 32 m, V = 0..1 across): one line
@@ -594,7 +594,7 @@ export class Editor {
       // The roads' materials change with the library's textures.
       this.roadMaterials.clear();
       for (const v of this.views.values())
-        if (v.road) v.road.material = [...(v.road.userData.materials as string[]).map((n) => this.roadMaterial(n)), UNSEEN_MATERIAL];
+        if (v.road) v.road.material = [...(v.road.userData.materials as [string, ItemColor][]).map(([n, c]) => this.roadMaterial(n, c)), UNSEEN_MATERIAL];
       this.syncBlocks();
       // The items' models come with the library: the roads are built again with them.
       if (lib) this.requestRebuild(this.map.tracks);
@@ -4094,9 +4094,13 @@ export class Editor {
       const file = lib?.itemMesh(item.name);
       if (file) modelled.set(item.object, file);
     }
-    const unseen = mesh.materials.length;
-    const groupOf = (t: number) => (mesh.triangleSegment[t] < 0 && modelled.has(-1 - mesh.triangleSegment[t]) ? unseen : mesh.triangleMaterial[t]);
-    // Sort triangles by material so each material is one draw group.
+    // A draw group per material and item colour of the segment (the game's textures have one image per colour, see
+    // roadMaterial); what is not on a segment has the default colour.
+    const shades = ITEM_COLORS.length;
+    const unseen = mesh.materials.length * shades;
+    const shadeOf = (t: number) => Math.max(0, ITEM_COLORS.indexOf(track.segments[mesh.triangleSegment[t]]?.color ?? "Default"));
+    const groupOf = (t: number) => (mesh.triangleSegment[t] < 0 && modelled.has(-1 - mesh.triangleSegment[t]) ? unseen : mesh.triangleMaterial[t] * shades + shadeOf(t));
+    // Sort triangles by material and colour so each is one draw group.
     const triCount = mesh.indices.length / 3;
     const order = Array.from({ length: triCount }, (_, i) => i).sort((a, b) => groupOf(a) - groupOf(b));
     const indices = new Uint32Array(mesh.indices.length);
@@ -4116,13 +4120,21 @@ export class Editor {
     geo.setIndex(new THREE.BufferAttribute(indices, 1));
 
     const materials: THREE.Material[] = [];
+    const drawn: [string, ItemColor][] = [];
     let start = 0;
     for (let m = 0; m <= unseen; m++) {
       let count = 0;
       while (start + count < triCount && groupOf(order[start + count]) === m) count++;
-      geo.addGroup(start * 3, count * 3, m);
-      materials.push(m === unseen ? UNSEEN_MATERIAL : this.roadMaterial(mesh.materials[m]));
-      if (m === unseen && count > 0) geo.setDrawRange(0, start * 3);
+      if (m === unseen) {
+        geo.addGroup(start * 3, count * 3, materials.length);
+        materials.push(UNSEEN_MATERIAL);
+        if (count > 0) geo.setDrawRange(0, start * 3);
+      } else if (count > 0) {
+        const of: [string, ItemColor] = [mesh.materials[Math.floor(m / shades)], ITEM_COLORS[m % shades]];
+        geo.addGroup(start * 3, count * 3, materials.length);
+        materials.push(this.roadMaterial(...of));
+        drawn.push(of);
+      }
       start += count;
     }
     geo.computeBoundingSphere();
@@ -4135,7 +4147,7 @@ export class Editor {
     }
     v.road = new THREE.Mesh(geo, materials);
     this.wireOf(v.road);
-    v.road.userData.materials = mesh.materials;
+    v.road.userData.materials = drawn;
     this.scene.add(v.road);
     if (lib) this.addItemModels(v.road, track, mesh.items, modelled, lib);
     v.roadSegments = segments;
@@ -4209,8 +4221,15 @@ export class Editor {
     }
   }
 
-  private roadMaterial(name: string): THREE.Material {
-    let m = this.roadMaterials.get(name);
+  /**
+   * The preview material of one of the road mesh's materials on a segment of an item colour. Where the block library has
+   * the game's texture in the item colours (the borders'), that colour's image, as in the game: only what the game
+   * paints takes the colour (not, say, the road curb's white bar).
+   */
+  private roadMaterial(name: string, itemColor: ItemColor = "Default"): THREE.Material {
+    const shown = this.library?.textureOf(GAME_MATERIALS[name.split("_")[0].replace(/^Under(?=Platform)/, "")] ?? "");
+    const key = shown?.colors ? `${name}|${itemColor}` : name;
+    let m = this.roadMaterials.get(key);
     if (!m) {
       // A platform underside ("UnderPlatformTech", Surfaces.UndersideOf) looks like the platform, without the grid.
       const [named, effect] = name.split("_");
@@ -4243,18 +4262,20 @@ export class Editor {
       }
       const color = new THREE.Color(SURFACE_COLORS[surface] ?? 0xff00ff);
       if (effect && EFFECT_COLORS[effect] !== undefined) color.lerp(new THREE.Color(EFFECT_COLORS[effect]), 0.75);
-      // Parts the game's item color tints take their color from the vertices (see segmentTints).
-      const tinted = isTinted(surface);
       // With the local block library: the game's texture of the item's material (see GAME_MATERIALS), tinted for effects.
       const texture = this.library?.textureOf(GAME_MATERIALS[surface] ?? "");
+      // Parts the game's item color tints take their color from the vertices (see segmentTints), unless the library
+      // has the texture in that colour.
+      const tinted = isTinted(surface) && !texture?.colors;
       const road = new THREE.MeshStandardMaterial({ color: tinted ? 0xffffff : color, vertexColors: tinted, roughness: 0.85, side: THREE.DoubleSide });
       if (texture) {
-        road.map = this.library!.textureImage(texture);
+        const painted = texture.colors?.[ITEM_COLORS.indexOf(itemColor) - 1];
+        road.map = this.library!.textureImage(painted ? { ...texture, texture: painted } : texture);
         road.color.set(effect && EFFECT_COLORS[effect] !== undefined ? new THREE.Color(0xffffff).lerp(new THREE.Color(EFFECT_COLORS[effect]), 0.6) : 0xffffff);
       }
       // Only the driving surface gets a grid; it makes banking and the cross-section's curvature readable.
       if (!under && !(surface in NO_GRID_SURFACES)) addRoadGrid(road, surface.startsWith("Road") ? ROAD_TEXTURE_INSET : 0);
-      this.roadMaterials.set(name, road);
+      this.roadMaterials.set(key, road);
       m = road;
     }
     return m;
@@ -4275,6 +4296,7 @@ const GAME_MATERIALS: Record<string, string> = {
   PlatformDirt: "PlatformDirt/PlatformTech", PlatformGrass: "PlatformGrass/PlatformTech", PlatformIce: "PlatformIce/PlatformTech",
   PlatformPlastic: "PlatformPlastic/PlatformTech", Border: "TrackBorders", RoadWood: "ThemeSnowRoad",
   BorderCastle: "ThemeRallyCastleBorders", BorderTrim: "OpenTechBorders",
+  CurbLamp: "LightSpot", CurbLampCase: "Technics", CurbBracket: "TechnicsTrims",
 };
 
 /** Simplified look of the game's item colors (per segment) on the parts they tint. */

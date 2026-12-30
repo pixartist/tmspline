@@ -169,27 +169,112 @@ public static class RoadMeshBuilder
         double OuterTex, bool OuterIsBorder)
     {
         public double Width => Corners[^1].Out;
-        /// <summary>Per corner the share of the outline's length up to it (0 at the road's edge, 1 at the outer face).</summary>
-        public double[] Shares { get; } = LengthShares(Corners);
+        /// <summary>
+        /// A bar along the curb, apart from its outline (the road curb's, in front of the recess under its lip: it keeps
+        /// wheels out of there): its corners, drawn as the outline's (on the left: each face's outside on the right of its
+        /// direction), standing on the road (it stays where it is under a higher curb), and per face the texture's v.
+        /// </summary>
+        public (double Out, double Up)[] Bar { get; init; } = Array.Empty<(double, double)>();
+        public (double A, double B)[] BarTex { get; init; } = Array.Empty<(double, double)>();
+        /// <summary>The share of the curb's lightmap room its pieces (lamps, brackets) get; 0: it has none.</summary>
+        public double PieceShare { get; init; }
 
-        private static double[] LengthShares((double Out, double Up)[] corners)
+        /// <summary>
+        /// Per corner of the outline, then of the bar, the share of the curb's lightmap room up to it: by length, 0 at the
+        /// road's edge, the outline first, then the bar, then the pieces' room up to 1.
+        /// </summary>
+        public (double[] Outline, double[] Bar) Shares()
         {
-            var reach = new double[corners.Length];
-            for (var i = 1; i < corners.Length; i++)
-                reach[i] = reach[i - 1] + Math.Sqrt(Math.Pow(corners[i].Out - corners[i - 1].Out, 2) + Math.Pow(corners[i].Up - corners[i - 1].Up, 2));
-            return reach.Select(r => r / Math.Max(1e-9, reach[^1])).ToArray();
+            static double[] Reach((double Out, double Up)[] corners)
+            {
+                var reach = new double[corners.Length];
+                for (var i = 1; i < corners.Length; i++)
+                    reach[i] = reach[i - 1] + Math.Sqrt(Math.Pow(corners[i].Out - corners[i - 1].Out, 2) + Math.Pow(corners[i].Up - corners[i - 1].Up, 2));
+                return reach;
+            }
+            var (outline, bar) = (Reach(Corners), Reach(Bar));
+            var total = Math.Max(1e-9, outline[^1] + (bar.Length > 0 ? bar[^1] : 0)) / (1 - PieceShare);
+            return (outline.Select(r => r / total).ToArray(), bar.Select(r => (outline[^1] + r) / total).ToArray());
         }
     }
 
     /// <summary>
+    /// A small part set along a curb at regular distances, as on the game's road blocks: triangles in the curb's frame
+    /// (meters out from the road's edge, up, along the road from the part's place) with the game's texture coordinates,
+    /// wound as the game has them on the left of its blocks.
+    /// </summary>
+    /// <param name="Every">Meters from one to the next along the road.</param>
+    /// <param name="First">The first one's distance along the track.</param>
+    /// <param name="OnLip">Hangs under the curb's lip (and goes up with it under a higher curb); else it stands on the road.</param>
+    private sealed record CurbPiece(double Every, double First, bool OnLip, (TmMaterial Material, (double Out, double Up, double Along, double U, double V)[] Corners)[] Parts)
+    {
+        public (double Out, double Up, double Along) Min { get; } = (Parts.SelectMany(p => p.Corners).Min(c => c.Out),
+            Parts.SelectMany(p => p.Corners).Min(c => c.Up), Parts.SelectMany(p => p.Corners).Min(c => c.Along));
+        public (double Out, double Up, double Along) Max { get; } = (Parts.SelectMany(p => p.Corners).Max(c => c.Out),
+            Parts.SelectMany(p => p.Corners).Max(c => c.Up), Parts.SelectMany(p => p.Corners).Max(c => c.Along));
+    }
+
+    /// <summary>
+    /// The brackets that hold the road curb's bar (the game's RoadTechStraight has one every 8 m, 4 m from the block's
+    /// end): a thin fin from the inner face to the bar.
+    /// </summary>
+    private static readonly CurbPiece CurbBracket = new(8, 4, OnLip: false, new[]
+    {
+        (Surfaces.CurbBracket, new[]
+        {
+        (0.508, 0.064, 0.03, 0.019, 0.016), (0.075, 0.423, 0.00, 0.001, 0.016), (0.197, 0.423, 0.03, 0.006, 0.020),
+        (0.075, 0.423, 0.00, 0.001, 0.016), (0.508, 0.064, -0.03, 0.019, 0.016), (0.197, 0.423, -0.03, 0.006, 0.020),
+        (0.075, 0.423, 0.00, 0.001, 0.016), (0.508, 0.782, 0.03, 0.019, 0.016), (0.197, 0.423, 0.03, 0.006, 0.020),
+        (0.197, 0.423, -0.03, 0.006, 0.020), (0.508, 0.782, -0.03, 0.019, 0.016), (0.075, 0.423, 0.00, 0.001, 0.016),
+        }),
+    });
+
+    /// <summary>
+    /// The lamps under the road curb's lip (the game's RoadTechStraight has one every 16 m, 8 m from the block's end): a
+    /// lit panel that faces the road, in a housing. Of the game's housing only what can be seen from the road: without its
+    /// top (it lies against the lip) and its back (it faces the curb's inner face).
+    /// </summary>
+    private static readonly CurbPiece CurbLamp = new(16, 8, OnLip: true, new[]
+    {
+        (Surfaces.CurbLampCase, new[]
+        {
+        (0.133, 0.549, -0.28, 0.269, 0.960), (0.133, 0.549, 0.28, 0.269, 0.960), (0.414, 0.640, 0.16, 0.276, 0.943),
+        (0.133, 0.549, -0.28, 0.269, 0.960), (0.414, 0.640, 0.16, 0.276, 0.943), (0.414, 0.640, -0.16, 0.276, 0.943),
+        (0.133, 0.549, -0.28, 0.268, 0.968), (0.088, 0.528, 0.00, 0.289, 0.969), (0.133, 0.549, 0.28, 0.268, 0.968),
+        (0.133, 0.549, -0.28, 0.256, 0.924), (0.414, 0.640, -0.16, 0.276, 0.926), (0.378, 0.822, -0.16, 0.276, 0.942),
+        (0.378, 0.822, -0.16, 0.276, 0.942), (0.083, 0.797, -0.28, 0.256, 0.944), (0.133, 0.549, -0.28, 0.256, 0.924),
+        (0.083, 0.797, 0.28, 0.256, 0.944), (0.378, 0.822, 0.16, 0.276, 0.942), (0.414, 0.640, 0.16, 0.276, 0.926),
+        (0.414, 0.640, 0.16, 0.276, 0.926), (0.133, 0.549, 0.28, 0.256, 0.924), (0.083, 0.797, 0.28, 0.256, 0.944),
+        }),
+        (Surfaces.CurbLamp, new[]
+        {
+        (0.088, 0.528, 0.00, -0.983, 0.977), (0.133, 0.549, -0.28, -1.967, 0.915), (0.083, 0.797, -0.28, -1.967, 0.085),
+        (0.083, 0.797, -0.28, -1.967, 0.085), (0.034, 0.799, 0.00, -0.983, 0.023), (0.088, 0.528, 0.00, -0.983, 0.977),
+        (0.088, 0.528, 0.00, -0.983, 0.977), (0.034, 0.799, 0.00, -0.983, 0.023), (0.083, 0.797, 0.28, 0.000, 0.085),
+        (0.083, 0.797, 0.28, 0.000, 0.085), (0.133, 0.549, 0.28, -0.000, 0.915), (0.088, 0.528, 0.00, -0.983, 0.977),
+        }),
+    });
+
+    private static readonly CurbPiece[] RoadCurbPieces = { CurbBracket, CurbLamp };
+    /// <summary>Below this share of their size the curb's pieces are left out (where borders fade in or out).</summary>
+    private const double MinPieceScale = 0.5;
+
+    /// <summary>
     /// The game's road curb (the same on its tech, dirt, bump, ice and water roads): the road runs on 0.5 m under a lip,
     /// up an inner face of the road's own material; the lip's nose is on the road's edge, so the curb takes the same
-    /// room as the plain box. The texture as on the game's TrackBorders.
+    /// room as the plain box. The texture as on the game's TrackBorders. In front of the recess under the lip runs a
+    /// white bar (its top and the face towards the road, as in the game), held by brackets, and under the lip hang lamps
+    /// (see RoadCurbPieces).
     /// </summary>
     private static readonly CurbStyle RoadCurb = new("R", 1.0,
         new[] { (0.0, 0.0), (0.499, 0.0), (0.499, 0.8), (0.078, 0.8), (0.0, 0.882), (0.078, 0.965), (0.299, 1.0), (1.695, 1.0) },
         new[] { (0.0, 0.0), (0.0, 0.0), (1.0, 0.947), (0.947, 0.930), (0.930, 0.913), (0.913, 0.884), (0.884, 0.710) },
-        RoadEdges: 2, OuterTex: 0.710, OuterIsBorder: true);
+        RoadEdges: 2, OuterTex: 0.710, OuterIsBorder: true)
+    {
+        Bar = new[] { (0.007, 0.373), (0.007, 0.473), (0.160, 0.473) },
+        BarTex = new[] { (0.019, 0.032), (0.032, 0.051) },
+        PieceShare = 0.05,
+    };
 
     /// <summary>The rally castle road's stone kerb: an upright inner face, a narrow flat top and a slope down and away from the road.</summary>
     private static readonly CurbStyle CastleCurb = new("C", 0.75,
@@ -225,6 +310,19 @@ public static class RoadMeshBuilder
     /// </summary>
     private readonly record struct CurbShape(double Width, double Top, (double U, double V)[] Corners)
     {
+        /// <summary>The style's bar at this ring (see CurbStyle.Bar); none: empty.</summary>
+        public (double U, double V)[] Bar { get; init; } = Array.Empty<(double, double)>();
+        /// <summary>How much of its form in the game a style's outline has here (1: all of it).</summary>
+        public double Form { get; init; } = 1;
+        /// <summary>The style's height in the game (see <see cref="At"/>).</summary>
+        public double Natural { get; init; }
+
+        /// <summary>
+        /// Where a point of the style's form in the game is in this outline: what stands on the road stays there, what
+        /// hangs on the lip goes up with the top.
+        /// </summary>
+        public (double U, double V) At(double o, double up, bool onLip) => (o * Form, onLip ? Top - (Natural - up) * Form : up * Form);
+
         /// <summary>The height of the outer face's top: where land beside the road meets the curb.</summary>
         public double OuterTop => Corners[^1].V;
     }
@@ -537,6 +635,13 @@ public static class RoadMeshBuilder
                     var (slab, curbs) = (!curbsOnly && CurbsOnly(after), OtherCurb(k, after));
                     if (slab || curbs) caps.Add((k + 1, segment, true, curbs && !slab, slab && !curbs));
                 }
+                if (segment.Borders && StyleOf(segment, settings) == RoadCurb)
+                {
+                    // (A piece that reaches past this interval needs the same curb there.)
+                    bool Runs(int other) => other >= 0 && !inGap[other] && rings[other].Segment == rings[k].Segment;
+                    AddCurbPieces(chunk, rings[k], rings[k + 1], segment, RoadCurbPieces, Runs(before), Runs(after), itemOrigin,
+                        (bands["rb_p@" + RoadCurb.Tag], bands["lb_p@" + RoadCurb.Tag]), chunkStart, chunkLength, settings);
+                }
                 var range = segmentRanges[rings[k].Segment];
                 // Both rings of the interval use the interval's segment, so per-segment shape changes (borders) never
                 // tear a strip mid-interval; with the same segment both profiles list the same edges in the same order.
@@ -606,6 +711,83 @@ public static class RoadMeshBuilder
         // Chunks that lie completely inside a gap have nothing to export.
         chunks.RemoveAll(c => c.Triangles.Count == 0);
         return chunks;
+    }
+
+    /// <summary>
+    /// The curb's pieces (lamps, brackets) whose place along the track is between two rings, on both curbs: each corner
+    /// where its point of the curb's cross-section is between the two rings (on a line: the pieces are small). Left out
+    /// where the curb is under half its size, or where a piece would reach past the curb's own run.
+    /// </summary>
+    private static void AddCurbPieces(MeshChunk chunk, Ring a, Ring b, TrackSegment segment, CurbPiece[] pieces, bool runsBefore, bool runsAfter,
+        Vec3d itemOrigin, ((double U0, double U1) Right, (double U0, double U1) Left) bands, double chunkStart, double chunkLength, RoadMeshSettings s)
+    {
+        var length = b.Distance - a.Distance;
+        if (length < 1e-6) return;
+        var (shapeA, shapeB) = (Shape(a, segment, s), Shape(b, segment, s));
+        var (arcA, arcB) = (SurfaceArc.For(a, 0, 0, 0, 1, s), SurfaceArc.For(b, 0, 0, 0, 1, s));
+        foreach (var piece in pieces)
+        {
+            for (var d = piece.First + Math.Ceiling((a.Distance - piece.First) / piece.Every - 1e-9) * piece.Every; d < b.Distance - 1e-9; d += piece.Every)
+            {
+                var at = (d - a.Distance) / length;
+                var form = shapeA.Form + (shapeB.Form - shapeA.Form) * at;
+                if (form < MinPieceScale) continue;
+                if ((d + piece.Min.Along * form < a.Distance && !runsBefore) || (d + piece.Max.Along * form > b.Distance && !runsAfter)) continue;
+                for (var side = -1; side <= 1; side += 2)
+                {
+                    var (frameA, frameB) = (CurbFrame(a, arcA, side * a.Width * 0.5), CurbFrame(b, arcB, side * b.Width * 0.5));
+                    // A direction of the curb's frame in the world: out from the road, up, at a ring.
+                    Vec3d Dir(Ring ring, (double X, double Y) v) => ring.Right * v.X + ring.Up * v.Y;
+                    Vec3d On(Ring ring, CurbShape shape, ((double X, double Y) E, (double X, double Y) T, (double X, double Y) N) f, double o, double up)
+                    {
+                        var (u, v) = shape.At(o, up, piece.OnLip);
+                        return ring.Position + Dir(ring, f.E) + Dir(ring, f.T) * (side * u) + Dir(ring, f.N) * v;
+                    }
+                    var outward = Vec3d.Lerp(Dir(a, frameA.T), Dir(b, frameB.T), at) * side;
+                    var up = Vec3d.Lerp(Dir(a, frameA.N), Dir(b, frameB.N), at);
+                    var along = Vec3d.Lerp(a.Tangent, b.Tangent, at);
+                    var band = side > 0 ? bands.Right : bands.Left;
+                    foreach (var (material, corners) in piece.Parts)
+                    {
+                        var m = chunk.MaterialIndex(material);
+                        for (var i = 0; i + 2 < corners.Length; i += 3)
+                        {
+                            // The piece's own normal: flat faces, as the game's.
+                            var (p0, p1, p2) = (corners[i], corners[i + 1], corners[i + 2]);
+                            var (e1, e2) = ((p1.Out - p0.Out, p1.Up - p0.Up, p1.Along - p0.Along), (p2.Out - p0.Out, p2.Up - p0.Up, p2.Along - p0.Along));
+                            // (The game's blocks: x across, to the left of its "out"; outside by the right-hand rule.)
+                            var (nx, ny, nz) = (e1.Item2 * e2.Item3 - e1.Item3 * e2.Item2, e1.Item3 * (-e2.Item1) - (-e1.Item1) * e2.Item3,
+                                (-e1.Item1) * e2.Item2 - e1.Item2 * (-e2.Item1));
+                            var normal = chunk.Frame.ToLocal((outward * -nx + up * ny + along * nz).Normalized());
+                            var first = chunk.Positions.Count;
+                            for (var j = 0; j < 3; j++)
+                            {
+                                var c = corners[i + j];
+                                var t = at + c.Along * form / length;
+                                var world = Vec3d.Lerp(On(a, shapeA, frameA, c.Out, c.Up), On(b, shapeB, frameB, c.Out, c.Up), t);
+                                var local = chunk.Frame.ToLocal(world - itemOrigin);
+                                // The lightmap: the piece's box seen askew (so no face of it is seen edge-on), in its own room.
+                                var (bx, by, bz) = ((c.Out - piece.Min.Out) / Math.Max(1e-6, piece.Max.Out - piece.Min.Out),
+                                    (c.Up - piece.Min.Up) / Math.Max(1e-6, piece.Max.Up - piece.Min.Up),
+                                    (c.Along - piece.Min.Along) / Math.Max(1e-6, piece.Max.Along - piece.Min.Along));
+                                var pad = (band.U1 - band.U0) * 0.05;
+                                var u1 = band.U0 + pad + (band.U1 - band.U0 - 2 * pad) * (by + 0.35 * bx) / 1.35;
+                                var room = Math.Max(0.3, piece.Max.Along - piece.Min.Along);
+                                var v1 = 0.01 + 0.98 * Math.Clamp((d + ((bz + 0.35 * bx) / 1.35 - 0.5) * room - chunkStart) / chunkLength, 0, 1);
+                                chunk.Positions.Add(new Vector3((float)local.X, (float)local.Y, (float)local.Z));
+                                chunk.Normals.Add(new Vector3((float)normal.X, (float)normal.Y, (float)normal.Z));
+                                chunk.Uv0.Add(new Vector2((float)c.U, (float)c.V));
+                                chunk.Uv1.Add(new Vector2((float)u1, (float)v1));
+                                chunk.Surface.Add(MeshChunk.NoSurface);
+                            }
+                            // The road's own triangles are wound the other way round than the game's blocks' (see Build); the
+                            // right curb is the left one mirrored.
+                            chunk.Triangles.Add(side < 0 ? new Triangle(first, first + 2, first + 1, m, a.Segment) : new Triangle(first, first + 1, first + 2, m, a.Segment));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -845,7 +1027,10 @@ public static class RoadMeshBuilder
             var (o, up) = style.Corners[i];
             corners[i] = (o * (i == corners.Length - 1 ? k : form), up <= 0 ? 0 : height - (style.Height - up) * form);
         }
-        return new CurbShape(width * k, height, corners);
+        return new CurbShape(width * k, height, corners)
+        {
+            Bar = style.Bar.Select(b => (b.Out * form, b.Up * form)).ToArray(), Form = form, Natural = style.Height,
+        };
     }
 
     /// <summary>The top of a curb's outer face on a ring: its height over the road's edge and how far out it is; without borders the edge itself.</summary>
@@ -1001,14 +1186,26 @@ public static class RoadMeshBuilder
                 var low = style.OuterTex - Math.Sqrt((b.X - a.X) * (b.X - a.X) + (b.Y - a.Y) * (b.Y - a.Y)) / s.TextureScale;
                 return line with { Tex = down ? (style.OuterTex, low) : (low, style.OuterTex) };
             }
+            // The bar: strips of its own, open behind and below (as in the game).
+            var bar = shape.Bar;
+            Edge BarFace(int side, int i)
+            {
+                (double X, double Y) P(int j) => side > 0 ? At(er, tr, bar[j].U, nr, bar[j].V) : At(el, tl, -bar[j].U, nl, bar[j].V);
+                return side < 0 ? Line($"lb_x{i}{tag}", P(i), P(i + 1), border) with { Tex = style.BarTex[i] }
+                    : Line($"rb_x{i}{tag}", P(i + 1), P(i), border) with { Tex = (style.BarTex[i].B, style.BarTex[i].A) };
+            }
             yield return OuterFace("rb_out", rOut, Corner(1, last), down: false);
             for (var i = last - 1; i >= 0; i--)
                 yield return Outline(1, i);
+            for (var i = bar.Length - 2; i >= 0; i--)
+                yield return BarFace(1, i);
             yield return Line("rb_bot" + tag, rIn, rOut, under);
             if (!closed)
                 yield return Line("rb_shut" + tag, er, rIn, under);
             for (var i = 0; i < last; i++)
                 yield return Outline(-1, i);
+            for (var i = 0; i + 1 < bar.Length; i++)
+                yield return BarFace(-1, i);
             yield return OuterFace("lb_out", Corner(-1, last), lOut, down: true);
             yield return Line("lb_bot" + tag, lOut, lIn, under);
             if (!closed)
@@ -1176,12 +1373,19 @@ public static class RoadMeshBuilder
                 result[key + tag] = result[key];
             var (r0, r1) = (result["rb_top"].Item1, result["rb_in"].Item2);
             var (l0, l1) = (result["lb_in"].Item1, result["lb_top"].Item2);
-            for (var i = 0; i + 1 < style.Corners.Length; i++)
+            var (outline, bar) = style.Shares();
+            void Share(string key, double from, double to)
             {
                 // Right: drawn from the outer face inwards; left: from the road's edge outwards.
-                result[$"rb_i{i}{tag}"] = (r0 + (r1 - r0) * (1 - style.Shares[i + 1]), r0 + (r1 - r0) * (1 - style.Shares[i]));
-                result[$"lb_i{i}{tag}"] = (l0 + (l1 - l0) * style.Shares[i], l0 + (l1 - l0) * style.Shares[i + 1]);
+                result["rb_" + key + tag] = (r0 + (r1 - r0) * (1 - to), r0 + (r1 - r0) * (1 - from));
+                result["lb_" + key + tag] = (l0 + (l1 - l0) * from, l0 + (l1 - l0) * to);
             }
+            for (var i = 0; i + 1 < outline.Length; i++)
+                Share($"i{i}", outline[i], outline[i + 1]);
+            for (var i = 0; i + 1 < bar.Length; i++)
+                Share($"x{i}", bar[i], bar[i + 1]);
+            if (style.PieceShare > 0)
+                Share("p", 1 - style.PieceShare, 1);
         }
         return result;
     }

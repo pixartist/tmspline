@@ -120,7 +120,7 @@ Controls:
 - Border height is also set per point (0.2–8 m) and blends between points. Borders are switched on and off per point
   and blend from point to point too: a single point without borders fades them out towards it and back in after it.
 - Borders have a shape, picked per point: None, Simple (a plain box), Trackmania road (the curb of the game's road
-  blocks, with its lip over the road's edge), Castle kerb (the rally castle road's stone kerb) or Flat trim (the strip
+  blocks: its lip over the road's edge, the white bar under it, lamps and brackets), Castle kerb (the rally castle road's stone kerb) or Flat trim (the strip
   along the game's open roads, level with the road). A segment has its start point's shape (its end point's where only
   that one has borders); where the shape changes at a point, one curb ends and the next begins.
 - Click the road to select a segment; Ctrl+click the ground to extend the track.

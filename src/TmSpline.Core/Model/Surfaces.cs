@@ -26,6 +26,11 @@ public static class Surfaces
     /// <summary>The trim strip along the game's open roads.</summary>
     public static readonly TmMaterial TrimBorder = new("BorderTrim", "OpenTechBorders");
 
+    /// <summary>The lamps under the lip of the game's road curb: the lit panel, its housing, and the brackets of the curb's bar.</summary>
+    public static readonly TmMaterial CurbLamp = new("CurbLamp", "LightSpot");
+    public static readonly TmMaterial CurbLampCase = new("CurbLampCase", "Technics");
+    public static readonly TmMaterial CurbBracket = new("CurbBracket", "TechnicsTrims");
+
     public static TmMaterial BorderOf(BorderMaterial material) => material == BorderMaterial.Plastic ? PlasticBorder : Border;
 
     /// <summary>A border's material: the plastic where the segment asks for it, else the one its shape has in the game.</summary>
