@@ -910,7 +910,7 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
       }),
     })));
     profileFields(root, editor, s.index);
-    hint(root, "Drag the point to move it on the main plane that faces you: over the ground seen from above, sideways and in height seen from the side (Shift: keep height, Alt: height only, Ctrl: snap to 1 m). Drag the blue handles to shape the curve. "
+    hint(root, "Drag the point to move it on the plane that faces you: over the ground seen from above, sideways and in height seen from the side (Shift: keep height, Alt: height only, Ctrl: snap to 1 m). Drag the blue handles to shape the curve. "
       + "Drag the orange ring to bank the road (Ctrl: 5° steps), or use Q / E. The road always rolls the shorter way "
       + "between two points, so a corkscrew is a few points stepping round (e.g. 0° → 120° → -120° → 0°). "
       + "[ / ] change the width (Shift: 4 m); "
@@ -1084,7 +1084,7 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
       { label: "Deselect", onClick: () => editor.select(null) },
       { label: "Delete", onClick: removePoint },
     ]);
-    hint(root, "Drag one of them to move them all, on the main plane that faces you (Shift: keep the height, Alt: height only). [ / ] change their width, "
+    hint(root, "Drag one of them to move them all, on the plane that faces you (Shift: keep the height, Alt: height only). [ / ] change their width, "
       + "Q / E their bank, M smooths around them, Del removes them. Shift+click a point to add or remove it, drag a "
       + "rectangle to select (Shift: add, Ctrl: remove).");
   } else if (s?.kind === "blocks") {

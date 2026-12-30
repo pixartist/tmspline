@@ -1,7 +1,7 @@
 const COLLAPSED_KEY = "tmspline.helpCollapsed";
 
 const CONTROLS: [string, string][] = [
-  ["Drag point / handle / block", "Move on the main plane that faces you: over the ground seen from above, sideways and in height seen from the side (a faint grid shows it)"],
+  ["Drag point / handle / block", "Move on the plane that faces you: over the ground seen from above, sideways and in height seen from the side (a faint grid shows it)"],
   ["+ Shift", "Keep height (move on the ground plane, whatever the view)"],
   ["+ Alt (once dragging)", "Change height only"],
   ["+ Ctrl", "Snap to 1 m"],
