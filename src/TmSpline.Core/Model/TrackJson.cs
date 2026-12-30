@@ -214,6 +214,9 @@ public static class TrackJson
         /// <summary>Borders at this point (see TrackPoint.Borders). Missing in files from before borders moved to points.</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public bool? Borders { get; set; }
+        /// <summary>The borders' shape (see TrackPoint.BorderStyle); missing = the plain box.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public BorderStyle? BorderStyle { get; set; }
         public Waypoint Waypoint { get; set; }
         /// <summary>Gate height in meters (see TrackPoint.GateHeight); missing = the default.</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -345,7 +348,8 @@ public static class TrackJson
             var width = p.Width ?? LegacyPointWidth(dto, i);
             track.Points.Add(new TrackPoint(V(p.Position), V(p.HandleOut), p.Bank, width) { HandleIn = V(p.HandleIn), Curve = p.Curve, Flat = Math.Clamp(p.Flat, 0, 0.9),
                 Sausage = Math.Clamp(p.Sausage, 0, 1), EdgeAnchor = Math.Clamp(p.EdgeAnchor ?? legacyAnchor, 0, 1),
-                BorderHeight = p.BorderHeight ?? TrackPoint.LegacyBorderHeight, Borders = p.Borders, Waypoint = p.Waypoint,
+                BorderHeight = p.BorderHeight ?? TrackPoint.LegacyBorderHeight, Borders = p.Borders,
+                BorderStyle = p.BorderStyle is { } style && Enum.IsDefined(style) ? style : BorderStyle.Simple, Waypoint = p.Waypoint,
                 GateHeight = Math.Clamp(p.GateHeight ?? TrackPoint.DefaultGateHeight, 1, 100), GatePlane = p.GatePlane != false,
                 CheckpointGroup = Math.Clamp(p.CheckpointGroup ?? 0, 0, 9999) });
         }
@@ -395,7 +399,8 @@ public static class TrackJson
         Closed = track.Closed,
         Points = track.Points.Select(p => new PointDto
         {
-            Position = A(p.Position), HandleIn = A(p.HandleIn), HandleOut = A(p.HandleOut), Bank = p.BankDegrees, Width = p.Width, Curve = p.Curve, Flat = p.Flat, Sausage = p.Sausage, EdgeAnchor = p.EdgeAnchor > 0 ? p.EdgeAnchor : null, BorderHeight = p.BorderHeight, Borders = p.Borders, Waypoint = p.Waypoint,
+            Position = A(p.Position), HandleIn = A(p.HandleIn), HandleOut = A(p.HandleOut), Bank = p.BankDegrees, Width = p.Width, Curve = p.Curve, Flat = p.Flat, Sausage = p.Sausage, EdgeAnchor = p.EdgeAnchor > 0 ? p.EdgeAnchor : null, BorderHeight = p.BorderHeight, Borders = p.Borders,
+            BorderStyle = p.BorderStyle == BorderStyle.Simple ? null : p.BorderStyle, Waypoint = p.Waypoint,
             GateHeight = p.GateHeight == TrackPoint.DefaultGateHeight ? null : p.GateHeight,
             GatePlane = p.GatePlane ? null : false,
             CheckpointGroup = p.CheckpointGroup > 0 ? p.CheckpointGroup : null,

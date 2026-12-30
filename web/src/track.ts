@@ -16,6 +16,17 @@ export const BORDER_MATERIALS = ["Rubber", "Plastic"] as const;
 export const UNDERSIDE_MATERIALS = ["Concrete", "PlatformTech", "PlatformDirt", "PlatformGrass", "PlatformIce", "PlatformPlastic"] as const;
 export type UndersideMaterial = (typeof UNDERSIDE_MATERIALS)[number];
 export type BorderMaterial = (typeof BORDER_MATERIALS)[number];
+/**
+ * The borders' shapes (BorderStyle in C#): Simple = a plain box; Road = the curb of the game's road blocks, with its
+ * lip over the road's edge; Castle = the rally castle road's stone kerb; Trim = the flat strip along the game's open roads.
+ */
+export const BORDER_STYLES = ["Simple", "Road", "Castle", "Trim"] as const;
+export type BorderStyle = (typeof BORDER_STYLES)[number];
+/** What a point's borders can be set to: none, or one of the shapes. */
+export const BORDER_CHOICES = ["None", ...BORDER_STYLES] as const;
+export type BorderChoice = (typeof BORDER_CHOICES)[number];
+/** The height each shape has in the game, in meters (Trim is flat: the height does nothing). */
+export const NATURAL_BORDER_HEIGHT: Record<BorderStyle, number> = { Simple: 1.0, Road: 1.0, Castle: 0.75, Trim: 0 };
 
 export const EFFECTS = [
   "None", "Turbo", "Turbo2", "ReactorBoost", "ReactorBoost2", "SlowMotion", "NoSteering", "NoBrakes", "FreeWheeling",
@@ -76,6 +87,11 @@ export interface TrackPoint {
    * them when either of its points does. Segment.borders follows from these (see syncSegments).
    */
   borders: boolean;
+  /**
+   * The borders' shape here; missing = Simple. A segment has one shape: its start point's, or its end point's where
+   * only that one has borders (as SyncSegments in C#); where the shape changes at a point, one curb ends and the other begins.
+   */
+  borderStyle?: BorderStyle;
   /** Race gate at this point. */
   waypoint: Waypoint;
   /** How high its gate stands over the road, meters (missing: DEFAULT_GATE_HEIGHT, as in the core). */
@@ -87,6 +103,30 @@ export interface TrackPoint {
    * in the game. Missing: not linked (TrackPoint.CheckpointGroup in the core).
    */
   checkpointGroup?: number;
+}
+
+/** What a point's borders are: none, or their shape. */
+export function borderChoice(p: TrackPoint): BorderChoice {
+  return p.borders ? p.borderStyle ?? "Simple" : "None";
+}
+
+/**
+ * Sets a point's borders to none or to a shape. A height that was the old shape's own (as in the game) becomes the new
+ * shape's own; one the user chose stays. Call syncSegments afterwards.
+ */
+export function setBorderChoice(p: TrackPoint, choice: BorderChoice): void {
+  if (choice === "None") {
+    p.borders = false;
+    return;
+  }
+  const own = NATURAL_BORDER_HEIGHT[choice];
+  // (Coming from the flat trim, which has no height: any shape's own height counts as untouched.)
+  const before = NATURAL_BORDER_HEIGHT[p.borderStyle ?? "Simple"];
+  const untouched = (before > 0 ? [before] : Object.values(NATURAL_BORDER_HEIGHT)).some((h) => h > 0 && Math.abs(p.borderHeight - h) < 1e-6);
+  if (own > 0 && untouched) p.borderHeight = own;
+  p.borders = true;
+  if (choice === "Simple") delete p.borderStyle;
+  else p.borderStyle = choice;
 }
 
 /** Border height of new points: as the game's road curbs (matched in game by the user). */
@@ -542,6 +582,7 @@ export function appendPoint(t: Track, at?: Vec3): number {
     edgeAnchor: last.edgeAnchor,
     borderHeight: last.borderHeight,
     borders: last.borders,
+    ...(last.borderStyle ? { borderStyle: last.borderStyle } : {}),
     waypoint: "None",
   });
   syncSegments(t);
@@ -617,6 +658,8 @@ export function splitSegment(t: Track, s: number, at = 0.5): number {
     borderHeight: blend("borderHeight"),
     // On if either end is: the segment keeps its borders, fading where it did.
     borders: a.borders || b.borders,
+    // The shape of the segment it is put into (its start point's, where that has borders).
+    ...((a.borders ? a.borderStyle : b.borderStyle) ? { borderStyle: a.borders ? a.borderStyle : b.borderStyle } : {}),
     waypoint: "None",
   };
   t.points.splice(s + 1, 0, point);
@@ -897,6 +940,7 @@ function normalizeTrack(t: Track, label: string): Track {
     p.sausage ??= 0;
     delete (p as { flatOuter?: number }).flatOuter; // short-lived predecessor of "sausage"
     p.borderHeight ??= LEGACY_BORDER_HEIGHT;
+    if (p.borderStyle === "Simple" || !(BORDER_STYLES as readonly string[]).includes(p.borderStyle as string)) delete p.borderStyle;
     p.waypoint ??= "None";
     p.edgeAnchor = Math.max(0, Math.min(1, p.edgeAnchor));
     clampShape(p);

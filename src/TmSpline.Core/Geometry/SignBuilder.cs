@@ -34,9 +34,7 @@ public static class SignBuilder
                 {
                     // On top of the curb, in its middle (it reaches from the road's edge to its thickness
                     // outside); without borders at the road's edge.
-                    var scale = Math.Clamp(ring.BorderScale, 0, 1);
-                    var outward = seg.Borders ? settings.BorderThickness * scale / 2 : 0;
-                    var lift = seg.Borders ? ring.BorderHeight * scale : 0;
+                    var (outward, lift, _) = RoadMeshBuilder.CurbStand(ring, seg, settings);
                     var c = RoadMeshBuilder.CurbPoint(ring, side, outward, lift);
                     var up = (ring.Right * c.NX + ring.Up * c.NY).Normalized();
                     var point = ring.Position + ring.Right * c.X + ring.Up * c.Y;

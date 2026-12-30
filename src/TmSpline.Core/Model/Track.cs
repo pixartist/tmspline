@@ -33,6 +33,19 @@ public enum BorderMaterial
     Plastic,
 }
 
+/// <summary>The shape of the road borders (curbs), where a point has them.</summary>
+public enum BorderStyle
+{
+    /// <summary>A plain box on the road's edge.</summary>
+    Simple,
+    /// <summary>The curb of the game's road blocks (tech, dirt, bump, ice): its top reaches in over the road as a lip, the road runs on under it.</summary>
+    Road,
+    /// <summary>The stone kerb of the game's rally castle road: low, its top sloping away from the road.</summary>
+    Castle,
+    /// <summary>The flat trim strip along the game's open and rally roads: level with the road, nothing to hit.</summary>
+    Trim,
+}
+
 /// <summary>What the road slab's underside and plain side walls are made of (its physics too, driven on upside down).</summary>
 public enum UndersideMaterial
 {
@@ -150,6 +163,15 @@ public sealed class TrackPoint
     /// </summary>
     public bool? Borders { get; set; }
 
+    /// <summary>
+    /// The shape of the borders at this point. A segment has one shape: that of its start point, or of its end point
+    /// where only that one has borders (see Track.SyncSegments).
+    /// </summary>
+    public BorderStyle BorderStyle { get; set; }
+
+    /// <summary>The height a border style has in the game, in meters (the plain box: as the road curbs).</summary>
+    public static double NaturalBorderHeight(BorderStyle style) => style switch { BorderStyle.Castle => 0.75, BorderStyle.Trim => 0, _ => DefaultBorderHeight };
+
     /// <summary>Race gate at this point (start, checkpoint, finish).</summary>
     public Waypoint Waypoint { get; set; }
 
@@ -199,6 +221,8 @@ public sealed class TrackSegment
 {
     public Surface Surface { get; set; } = Surface.RoadTech;
     public bool Borders { get; set; } = true;
+    /// <summary>The borders' shape; with borders set on the points, that of the segment's points (see Track.SyncSegments).</summary>
+    public BorderStyle BorderStyle { get; set; }
     public BorderMaterial BorderMaterial { get; set; } = BorderMaterial.Rubber;
     /// <summary>
     /// Whether the road slab is closed below (underside and side walls). Off saves about half the triangles where the
@@ -530,7 +554,12 @@ public sealed class Track
         // Borders set on the points: a segment has them when either end does.
         if (PointBorders)
             for (var s = 0; s < SegmentCount; s++)
-                Segments[s].Borders = SegmentStart(s).Borders == true || SegmentEnd(s).Borders == true;
+            {
+                var (a, b) = (SegmentStart(s), SegmentEnd(s));
+                Segments[s].Borders = a.Borders == true || b.Borders == true;
+                // One shape per segment: its start point's; its end point's where the borders only grow towards that.
+                Segments[s].BorderStyle = a.Borders == true ? a.BorderStyle : b.BorderStyle;
+            }
     }
 
     /// <summary>Whether the borders are set on the points (see TrackPoint.Borders) rather than on the segments.</summary>
@@ -538,7 +567,7 @@ public sealed class Track
 
     private static TrackSegment Clone(TrackSegment s) => new()
     {
-        Surface = s.Surface, Borders = s.Borders, BorderMaterial = s.BorderMaterial, Underside = s.Underside, UndersideMaterial = s.UndersideMaterial, Color = s.Color,
+        Surface = s.Surface, Borders = s.Borders, BorderStyle = s.BorderStyle, BorderMaterial = s.BorderMaterial, Underside = s.Underside, UndersideMaterial = s.UndersideMaterial, Color = s.Color,
         Effect = s.Effect, EffectYaw = s.EffectYaw, EffectPitch = s.EffectPitch,
         Bumps = s.Bumps, BumpHeight = s.BumpHeight, BumpSize = s.BumpSize, BumpDetail = s.BumpDetail, BumpSeed = s.BumpSeed,
         Signs = s.Signs, SignSide = s.SignSide, SignSpacing = s.SignSpacing, SignColor = s.SignColor,

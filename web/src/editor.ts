@@ -130,7 +130,7 @@ const SURFACE_COLORS: Record<string, number> = {
   PlatformTech: 0xd6d8dc, PlatformDirt: 0x9b6a45, PlatformGrass: 0x5a9e3c, PlatformIce: 0xc6ecfa,
   PlatformPlastic: 0xf0c040, Wood: 0x8a5a33, Snow: 0xf4f7fa, Sand: 0xd9c38c, Grass: 0x4f8f2f,
   Magnet: 0x10102a, MagnetAccel: 0x1a1640, SuperMagnet: 0x261436,
-  Border: 0x3a3d44, BorderPlastic: 0xe8b020, Underside: 0x1a1b1e, Pillar: 0x8c9096, RoadWoodLine: 0xf4f4f4,
+  Border: 0x3a3d44, BorderPlastic: 0xe8b020, BorderCastle: 0x8d8778, BorderTrim: 0xb9bcc2, Underside: 0x1a1b1e, Pillar: 0x8c9096, RoadWoodLine: 0xf4f4f4,
 };
 
 /** Tint for boost surfaces, keyed by the material name suffix from the core (e.g. "RoadTech_Turbo"). */
@@ -171,7 +171,7 @@ const COLORS = {
 /** Materials that are not the driving surface (their UVs are not along/across the road). */
 /** Same as RoadMeshSettings.RoadTextureInset in the core (Road* surfaces only). */
 const ROAD_TEXTURE_INSET = 0.1;
-const NO_GRID_SURFACES = { Border: 1, BorderPlastic: 1, Underside: 1, Pillar: 1 };
+const NO_GRID_SURFACES = { Border: 1, BorderPlastic: 1, BorderCastle: 1, BorderTrim: 1, Underside: 1, Pillar: 1 };
 
 /**
  * Draws grid lines on a road material from the "gridUv" attribute (U = distance / 32 m, V = 0..1 across): one line
@@ -4274,13 +4274,14 @@ const GAME_MATERIALS: Record<string, string> = {
   RoadTech: "RoadTech", RoadDirt: "RoadDirt", RoadBump: "RoadBump", RoadIce: "RoadIce", PlatformTech: "PlatformTech",
   PlatformDirt: "PlatformDirt/PlatformTech", PlatformGrass: "PlatformGrass/PlatformTech", PlatformIce: "PlatformIce/PlatformTech",
   PlatformPlastic: "PlatformPlastic/PlatformTech", Border: "TrackBorders", RoadWood: "ThemeSnowRoad",
+  BorderCastle: "ThemeRallyCastleBorders", BorderTrim: "OpenTechBorders",
 };
 
 /** Simplified look of the game's item colors (per segment) on the parts they tint. */
 const ITEM_TINTS: Partial<Record<ItemColor, number>> = { White: 0xf2f2f2, Green: 0x3fc46e, Blue: 0x2e8fd6, Red: 0xe0393e, Black: 0x26272b };
 
 /** Preview materials the item color tints: borders, side walls and underside, plastic surfaces. */
-const isTinted = (surface: string) => surface === "Border" || surface === "BorderPlastic" || surface === "Underside" || surface === "PlatformPlastic";
+const isTinted = (surface: string) => surface === "Border" || surface === "BorderPlastic" || surface === "BorderTrim" || surface === "Underside" || surface === "PlatformPlastic";
 
 /**
  * Vertex colors for the preview: on tinted materials (see isTinted) the segment's item color, or the material's own

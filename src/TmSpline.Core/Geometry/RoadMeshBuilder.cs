@@ -141,6 +141,92 @@ public static class RoadMeshBuilder
         double DecalYaw = 0, double DecalStart = 0, double DecalPadLength = 1)
     {
         public SurfaceArc? Arc { get; init; }
+        /// <summary>
+        /// A straight edge that carries the road on past the driving surface's edge (under a curb's lip): the surface
+        /// coordinate at its two ends, as if the surface went on there, so the road's texture runs on over it.
+        /// </summary>
+        public (double A, double B)? RoadAcross { get; init; }
+        /// <summary>A straight edge of a curb textured as the game's: the texture's v at its two ends (u: once per <see cref="CurbTextureLength"/> along the road).</summary>
+        public (double A, double B)? Tex { get; init; }
+    }
+
+    /// <summary>The game's curb textures repeat once per block along the road, meters.</summary>
+    private const double CurbTextureLength = 32;
+
+    /// <summary>
+    /// A border style's cross-section as the game's blocks have it (measured on RoadTechStraight, RallyCastleRoadStraight
+    /// and OpenTechRoadStraight), in the curb's frame at its natural height: the outline's corners from the road's edge
+    /// to the top of the outer face, in meters out from the edge and up. Below that every curb is closed alike (outer
+    /// face, bottom: see CurbBottom).
+    /// </summary>
+    /// <param name="Tag">Short name; the style's edges have keys of their own with it (see Profile).</param>
+    /// <param name="Height">The outline's height as in the game; 0: flat, the border height does nothing.</param>
+    /// <param name="Tex">Per edge of the outline the game's texture v at its two corners.</param>
+    /// <param name="RoadEdges">How many of the first edges are road, not curb: the road's own material and texture.</param>
+    /// <param name="OuterTex">The texture's v at the top of the outer face (it runs on down the face at the usual scale).</param>
+    /// <param name="OuterIsBorder">Whether the outer face is curb (else a plain side, as the slab's).</param>
+    private sealed record CurbStyle(string Tag, double Height, (double Out, double Up)[] Corners, (double A, double B)[] Tex, int RoadEdges,
+        double OuterTex, bool OuterIsBorder)
+    {
+        public double Width => Corners[^1].Out;
+        /// <summary>Per corner the share of the outline's length up to it (0 at the road's edge, 1 at the outer face).</summary>
+        public double[] Shares { get; } = LengthShares(Corners);
+
+        private static double[] LengthShares((double Out, double Up)[] corners)
+        {
+            var reach = new double[corners.Length];
+            for (var i = 1; i < corners.Length; i++)
+                reach[i] = reach[i - 1] + Math.Sqrt(Math.Pow(corners[i].Out - corners[i - 1].Out, 2) + Math.Pow(corners[i].Up - corners[i - 1].Up, 2));
+            return reach.Select(r => r / Math.Max(1e-9, reach[^1])).ToArray();
+        }
+    }
+
+    /// <summary>
+    /// The game's road curb (the same on its tech, dirt, bump, ice and water roads): the road runs on 0.5 m under a lip,
+    /// up an inner face of the road's own material; the lip's nose is on the road's edge, so the curb takes the same
+    /// room as the plain box. The texture as on the game's TrackBorders.
+    /// </summary>
+    private static readonly CurbStyle RoadCurb = new("R", 1.0,
+        new[] { (0.0, 0.0), (0.499, 0.0), (0.499, 0.8), (0.078, 0.8), (0.0, 0.882), (0.078, 0.965), (0.299, 1.0), (1.695, 1.0) },
+        new[] { (0.0, 0.0), (0.0, 0.0), (1.0, 0.947), (0.947, 0.930), (0.930, 0.913), (0.913, 0.884), (0.884, 0.710) },
+        RoadEdges: 2, OuterTex: 0.710, OuterIsBorder: true);
+
+    /// <summary>The rally castle road's stone kerb: an upright inner face, a narrow flat top and a slope down and away from the road.</summary>
+    private static readonly CurbStyle CastleCurb = new("C", 0.75,
+        new[] { (0.0, 0.0), (0.0, 0.75), (0.262, 0.75), (0.83, 0.511), (1.5, 0.235) },
+        new[] { (0.070, 0.163), (0.163, 0.186), (0.835, 0.910), (0.910, 0.999) },
+        RoadEdges: 0, OuterTex: 0.123, OuterIsBorder: true);
+
+    /// <summary>The trim strip along the game's open roads: 2 m wide, level with the road.</summary>
+    private static readonly CurbStyle TrimCurb = new("T", 0,
+        new[] { (0.0, 0.0), (2.0, 0.0) }, new[] { (0.0, 1.0) }, RoadEdges: 0, OuterTex: 0, OuterIsBorder: false);
+
+    private static readonly CurbStyle[] CurbStyles = { RoadCurb, CastleCurb, TrimCurb };
+
+    /// <summary>
+    /// The shape a segment's borders are built in. (As solids to cut the land by, the road curb is the plain box: it
+    /// takes the same room, and what is under its lip is no matter there.)
+    /// </summary>
+    private static BorderStyle BuiltStyle(TrackSegment segment, RoadMeshSettings s) =>
+        s.LandSolids && segment.BorderStyle == BorderStyle.Road ? BorderStyle.Simple : segment.BorderStyle;
+
+    /// <summary>The style of a segment's borders; null: the plain box.</summary>
+    private static CurbStyle? StyleOf(TrackSegment segment, RoadMeshSettings s) => BuiltStyle(segment, s) switch
+    {
+        BorderStyle.Road => RoadCurb,
+        BorderStyle.Castle => CastleCurb,
+        BorderStyle.Trim => TrimCurb,
+        _ => null,
+    };
+
+    /// <summary>
+    /// A curb's outline at a ring in the curb's frame (out from the road's edge, up): its corners from the edge to the top
+    /// of the outer face, its whole width and its height.
+    /// </summary>
+    private readonly record struct CurbShape(double Width, double Top, (double U, double V)[] Corners)
+    {
+        /// <summary>The height of the outer face's top: where land beside the road meets the curb.</summary>
+        public double OuterTop => Corners[^1].V;
     }
 
     /// <summary>
@@ -312,7 +398,7 @@ public static class RoadMeshBuilder
         var arc = SurfaceArc.For(ring, 0, 0, 0, 1, s);
         var edge = side * ring.Width * 0.5;
         var (e, t, n) = CurbFrame(ring, arc, edge);
-        var (bh, bt) = segment.Borders ? BorderSize(ring, s) : (0, 0);
+        var (bh, bt) = Outer(ring, segment, s);
         (double X, double Y) contact = (e.X + t.X * side * bt + n.X * bh, e.Y + t.Y * side * bt + n.Y * bh);
         // The curb's up in the world: a banked road's high side passes upright before its bend alone would.
         var worldUp = ring.Right.Y * n.X + ring.Up.Y * n.Y;
@@ -339,7 +425,7 @@ public static class RoadMeshBuilder
         (double X, double Y) foot;
         if (segment.Borders)
         {
-            var (_, bt) = BorderSize(ring, s);
+            var (_, bt) = Outer(ring, segment, s);
             (_, foot) = CurbBottom(ring, arc, edge, side, bt, s.Thickness);
         }
         else
@@ -397,7 +483,7 @@ public static class RoadMeshBuilder
         var ringColumns = RingColumns(track, rings, settings, bumps);
         var bands = BuildBands();
         // Small integer ids for edge keys make the per-chunk vertex cache cheap to hash.
-        var keyIds = LightmapBands.Select(b => b.Key).Concat(SharedBands.Select(b => b.Key)).Select((key, i) => (key, i)).ToDictionary(x => x.key, x => x.i);
+        var keyIds = bands.Keys.Select((key, i) => (key, i)).ToDictionary(x => x.key, x => x.i);
 
         var cutter = new HoleCutter(TrackObjects.Holes(track, rings, segmentStarts));
         var gaps = TrackObjects.GapRanges(track, segmentStarts);
@@ -413,6 +499,11 @@ public static class RoadMeshBuilder
         // The road ends (and gets a cap) before a gap and at an open track's own start and end.
         bool GapBefore(int k) => k > 0 ? inGap[k - 1] : !track.Closed || inGap[intervals - 1];
         bool GapAfter(int k) => k + 1 < intervals ? inGap[k + 1] : !track.Closed || inGap[0];
+        // Where the borders' shape changes from one segment to the next, both curbs end with a face of their own (the two
+        // outlines differ, and each strip's corners are its own).
+        bool OtherCurb(int k, int other) => other >= 0 && !inGap[other]
+            && track.Segments[rings[k].Segment] is { Borders: true } here && track.Segments[rings[other].Segment] is { Borders: true } there
+            && BuiltStyle(here, settings) != BuiltStyle(there, settings);
 
         foreach (var (start, end) in SplitRanges(track, rings, settings))
         {
@@ -431,12 +522,21 @@ public static class RoadMeshBuilder
                     continue;
                 var segment = track.Segments[rings[k].Segment];
                 var curbsOnly = CurbsOnly(k);
+                var (before, after) = (k > 0 ? k - 1 : track.Closed ? intervals - 1 : -1, k + 1 < intervals ? k + 1 : track.Closed ? 0 : -1);
                 if (GapBefore(k)) caps.Add((k, segment, false, curbsOnly, false));
                 else if (segment.Borders && rings[k].BorderScale <= 0) caps.Add((k, segment, false, true, false));
-                else if (!curbsOnly && CurbsOnly(k > 0 ? k - 1 : track.Closed ? intervals - 1 : -1)) caps.Add((k, segment, false, false, true));
+                else
+                {
+                    var (slab, curbs) = (!curbsOnly && CurbsOnly(before), OtherCurb(k, before));
+                    if (slab || curbs) caps.Add((k, segment, false, curbs && !slab, slab && !curbs));
+                }
                 if (GapAfter(k)) caps.Add((k + 1, segment, true, curbsOnly, false));
                 else if (segment.Borders && rings[k + 1].BorderScale <= 0) caps.Add((k + 1, segment, true, true, false));
-                else if (!curbsOnly && CurbsOnly(k + 1 < intervals ? k + 1 : track.Closed ? 0 : -1)) caps.Add((k + 1, segment, true, false, true));
+                else
+                {
+                    var (slab, curbs) = (!curbsOnly && CurbsOnly(after), OtherCurb(k, after));
+                    if (slab || curbs) caps.Add((k + 1, segment, true, curbs && !slab, slab && !curbs));
+                }
                 var range = segmentRanges[rings[k].Segment];
                 // Both rings of the interval use the interval's segment, so per-segment shape changes (borders) never
                 // tear a strip mid-interval; with the same segment both profiles list the same edges in the same order.
@@ -551,7 +651,6 @@ public static class RoadMeshBuilder
         (double U0, double U1) band, RoadMeshSettings s, bool curbsOnly = false, bool slabOnly = false)
     {
         // As in Profile: the curbs stand on the road's edges, outside the width.
-        var (bh, bt) = segment.Borders ? BorderSize(ring, s) : (0, 0);
         var half = ring.Width * 0.5;
         var h = s.Thickness;
         var top = SurfaceArc.For(ring, half, -half, 0, 1, s);
@@ -572,17 +671,26 @@ public static class RoadMeshBuilder
         }
         if (segment.Borders && !slabOnly)
         {
-            // Cross-sections of the curbs (as built in Profile): convex pentagons round the surface's end.
+            // Cross-sections of the curbs (as built in Profile): the outline from the road's edge to the top of the outer
+            // face, closed by the two bottom corners. The plain box's is a convex pentagon; the others are cut into ears.
             var arc = SurfaceArc.For(ring, 0, 0, 0, 1, s);
+            var shape = Shape(ring, segment, s);
+            var plain = StyleOf(segment, s) is null;
             foreach (var sign in new[] { 1, -1 })
             {
                 var (e, t, n) = CurbFrame(ring, arc, sign * half);
                 (double X, double Y) At(double along, double up) => (e.X + t.X * along * sign + n.X * up, e.Y + t.Y * along * sign + n.Y * up);
-                var (innerBottom, outerBottom) = CurbBottom(ring, arc, sign * half, sign, bt, h);
+                var (innerBottom, outerBottom) = CurbBottom(ring, arc, sign * half, sign, shape.Width, h);
                 var first = points.Count;
-                points.AddRange(new[] { e, At(0, bh), At(bt, bh), outerBottom, innerBottom });
-                for (var i = 1; i < 4; i++)
-                    triangles.Add((first, first + i, first + i + 1));
+                points.AddRange(shape.Corners.Select(c => At(c.U, c.V)));
+                points.Add(outerBottom);
+                points.Add(innerBottom);
+                if (plain)
+                    for (var i = 1; i < 4; i++)
+                        triangles.Add((first, first + i, first + i + 1));
+                else
+                    foreach (var (a, b, c) in EarClip(points.GetRange(first, points.Count - first)))
+                        triangles.Add((first + a, first + b, first + c));
             }
         }
 
@@ -709,27 +817,105 @@ public static class RoadMeshBuilder
     /// curbs at a ring: where borders start or end they grow out of the road's edge (see Ring.BorderScale), from a sliver
     /// (not zero: no degenerate triangles) to full size.
     /// </summary>
-    private static (double Height, double Thickness) BorderSize(Ring ring, RoadMeshSettings s)
+    private static CurbShape Shape(Ring ring, TrackSegment segment, RoadMeshSettings s)
     {
+        var style = StyleOf(segment, s);
+        var width = style?.Width ?? s.BorderThickness;
         // Where the cross-section closes (a road folding into a pipe), the two curbs face each other: they shrink with the
         // gap between the road's edges, so they never run into each other or the far wall (and a pipe's edges meet).
-        var room = BorderRoom(ring, s);
-        var k = Math.Max(MinBorderScale, Math.Min(ring.BorderScale, room));
-        return (ring.BorderHeight * k, s.BorderThickness * k);
+        var room = BorderRoom(ring, s, width);
+        return Shape(ring, style, width, Math.Max(MinBorderScale, Math.Min(ring.BorderScale, room)));
+    }
+
+    /// <summary>A curb's outline at <paramref name="k"/> of its size (see Ring.BorderScale).</summary>
+    private static CurbShape Shape(Ring ring, CurbStyle? style, double width, double k)
+    {
+        if (style is null)
+        {
+            var top = ring.BorderHeight * k;
+            return new CurbShape(width * k, top, new[] { (0.0, 0.0), (0.0, top), (width * k, top) });
+        }
+        // A style's outline keeps its form: lower than in the game it shrinks as a whole; higher, what stands on the road
+        // stays there and the rest goes up with the top (the road curb's inner face grows, its lip stays as it is).
+        var height = style.Height > 0 ? ring.BorderHeight * k : 0;
+        var form = style.Height > 0 ? Math.Min(k, height / style.Height) : k;
+        var corners = new (double U, double V)[style.Corners.Length];
+        for (var i = 0; i < corners.Length; i++)
+        {
+            var (o, up) = style.Corners[i];
+            corners[i] = (o * (i == corners.Length - 1 ? k : form), up <= 0 ? 0 : height - (style.Height - up) * form);
+        }
+        return new CurbShape(width * k, height, corners);
+    }
+
+    /// <summary>The top of a curb's outer face on a ring: its height over the road's edge and how far out it is; without borders the edge itself.</summary>
+    private static (double Height, double Thickness) Outer(Ring ring, TrackSegment segment, RoadMeshSettings s)
+    {
+        if (!segment.Borders) return (0, 0);
+        var shape = Shape(ring, segment, s);
+        return (shape.OuterTop, shape.Width);
+    }
+
+    /// <summary>
+    /// Where things stand on a curb (signs, gate posts): meters out from the road's edge and up, and the curb's whole
+    /// width. On its top's middle; the castle kerb's top slopes, so there on its narrow flat part. Zeros without borders.
+    /// </summary>
+    internal static (double Outward, double Lift, double Width) CurbStand(Ring ring, TrackSegment segment, RoadMeshSettings s)
+    {
+        if (!segment.Borders) return (0, 0, 0);
+        // (By the borders' own growth alone, as before there were styles: a gate on a plain curb stands where it stood.)
+        var style = StyleOf(segment, s);
+        var shape = Shape(ring, style, style?.Width ?? s.BorderThickness, ring.BorderScale);
+        return ReferenceEquals(style, CastleCurb) ? (shape.Corners[2].U / 2, shape.Top, shape.Width) : (shape.Width / 2, shape.OuterTop, shape.Width);
+    }
+
+    /// <summary>
+    /// Cuts a simple polygon (either winding) into triangles by clipping ears; indices into <paramref name="p"/>. What
+    /// cannot be clipped (a degenerate rest) is closed as a fan.
+    /// </summary>
+    private static List<(int A, int B, int C)> EarClip(IReadOnlyList<(double X, double Y)> p)
+    {
+        double Cross(int a, int b, int c) => (p[b].X - p[a].X) * (p[c].Y - p[a].Y) - (p[b].Y - p[a].Y) * (p[c].X - p[a].X);
+        var area = 0.0;
+        for (var i = 0; i < p.Count; i++)
+        {
+            var j = (i + 1) % p.Count;
+            area += p[i].X * p[j].Y - p[j].X * p[i].Y;
+        }
+        var sign = area >= 0 ? 1 : -1;
+        var left = Enumerable.Range(0, p.Count).ToList();
+        var result = new List<(int, int, int)>();
+        var clipped = true;
+        while (left.Count > 3 && clipped)
+        {
+            clipped = false;
+            for (var i = 0; i < left.Count && !clipped; i++)
+            {
+                var (a, b, c) = (left[(i + left.Count - 1) % left.Count], left[i], left[(i + 1) % left.Count]);
+                if (Cross(a, b, c) * sign <= 1e-12) continue;
+                if (left.Any(q => q != a && q != b && q != c && Cross(a, b, q) * sign >= 0 && Cross(b, c, q) * sign >= 0 && Cross(c, a, q) * sign >= 0)) continue;
+                result.Add((a, b, c));
+                left.RemoveAt(i);
+                clipped = true;
+            }
+        }
+        for (var i = 1; i + 1 < left.Count; i++)
+            result.Add((left[0], left[i], left[i + 1]));
+        return result;
     }
 
     /// <summary>
     /// How much of the curbs fits (0..1): 1 while the road's edges are at least two curb thicknesses (plus a metre) apart
     /// or open away from each other (bends up to 180°), less as a closing cross-section brings them together.
     /// </summary>
-    private static double BorderRoom(Ring ring, RoadMeshSettings s)
+    private static double BorderRoom(Ring ring, RoadMeshSettings s, double width)
     {
         if (Math.Abs(ring.Curve) <= Math.PI) return 1;
         var arc = SurfaceArc.For(ring, 0, 0, 0, 1, s);
         var half = ring.Width * 0.5;
         var (a, b) = (arc.Point(half), arc.Point(-half));
         var gap = Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
-        return Math.Clamp(gap / (2 * s.BorderThickness + 1), 0, 1);
+        return Math.Clamp(gap / (2 * width + 1), 0, 1);
     }
 
     private const double MinBorderScale = 0.02;
@@ -743,7 +929,8 @@ public static class RoadMeshBuilder
         var h = s.Thickness;
         var road = Surfaces.Road(segment.Surface, segment.Effect);
         // The curbs stand on the road's edges, outside the width.
-        var (bh, bt) = segment.Borders ? BorderSize(ring, s) : (0, 0);
+        var shape = segment.Borders ? Shape(ring, segment, s) : default;
+        var (bh, bt) = segment.Borders ? (shape.Top, shape.Width) : (0, 0);
         var half = width;
         // The driving surface goes right to left; its normal is explicit (see SurfaceArc).
         Edge Surface(string key, double lift, double sign, TmMaterial material, double s0, double s1) =>
@@ -782,7 +969,52 @@ public static class RoadMeshBuilder
             (e.X + t.X * along + n.X * up, e.Y + t.Y * along + n.Y * up);
         Edge Line(string key, (double X, double Y) a, (double X, double Y) b, TmMaterial m) => new(key, a.X, a.Y, b.X, b.Y, 1, m);
 
-        if (segment.Borders)
+        if (segment.Borders && StyleOf(segment, s) is { } style)
+        {
+            // A border style of the game's: its outline's edges from the top of the outer face in to the road's edge on
+            // the right, the other way round on the left (so every edge's outward normal is as for the lines below).
+            // Their keys are the style's own, so no strip shares corners with another shape's at a segment's end.
+            var border = Surfaces.BorderOf(segment.BorderMaterial, BuiltStyle(segment, s));
+            var (rIn, rOut) = CurbBottom(ring, arc, half, 1, bt, h);
+            var (lIn, lOut) = CurbBottom(ring, arc, -half, -1, bt, h);
+            var c = shape.Corners;
+            var last = c.Length - 1;
+            var tag = "@" + style.Tag;
+            (double X, double Y) Corner(int side, int i) => side > 0 ? At(er, tr, c[i].U, nr, c[i].V) : At(el, tl, -c[i].U, nl, c[i].V);
+            // How far along the outline each corner is from the road's edge: the road's texture runs on by that.
+            var reach = new double[c.Length];
+            for (var i = 1; i < c.Length; i++)
+                reach[i] = reach[i - 1] + Math.Sqrt((c[i].U - c[i - 1].U) * (c[i].U - c[i - 1].U) + (c[i].V - c[i - 1].V) * (c[i].V - c[i - 1].V));
+            Edge Outline(int side, int i)
+            {
+                // The edge between corners i and i + 1, drawn outwards on the left and inwards on the right.
+                var (a, b) = side < 0 ? (i, i + 1) : (i + 1, i);
+                var driven = i < style.RoadEdges;
+                var line = Line($"{(side > 0 ? "rb_i" : "lb_i")}{i}{tag}", Corner(side, a), Corner(side, b), driven ? road : border);
+                return driven ? line with { RoadAcross = (side * (half + reach[a]), side * (half + reach[b])) }
+                    : line with { Tex = side < 0 ? style.Tex[i] : (style.Tex[i].B, style.Tex[i].A) };
+            }
+            Edge OuterFace(string key, (double X, double Y) a, (double X, double Y) b, bool down)
+            {
+                var line = Line(key + tag, a, b, style.OuterIsBorder ? border : under);
+                if (!style.OuterIsBorder) return line;
+                var low = style.OuterTex - Math.Sqrt((b.X - a.X) * (b.X - a.X) + (b.Y - a.Y) * (b.Y - a.Y)) / s.TextureScale;
+                return line with { Tex = down ? (style.OuterTex, low) : (low, style.OuterTex) };
+            }
+            yield return OuterFace("rb_out", rOut, Corner(1, last), down: false);
+            for (var i = last - 1; i >= 0; i--)
+                yield return Outline(1, i);
+            yield return Line("rb_bot" + tag, rIn, rOut, under);
+            if (!closed)
+                yield return Line("rb_shut" + tag, er, rIn, under);
+            for (var i = 0; i < last; i++)
+                yield return Outline(-1, i);
+            yield return OuterFace("lb_out", Corner(-1, last), lOut, down: true);
+            yield return Line("lb_bot" + tag, lOut, lIn, under);
+            if (!closed)
+                yield return Line("lb_shut" + tag, lIn, el, under);
+        }
+        else if (segment.Borders)
         {
             var border = Surfaces.BorderOf(segment.BorderMaterial);
             // Right end: outward = +tangent. Left end: outward = -tangent. The bottom corners: see CurbBottom.
@@ -866,13 +1098,19 @@ public static class RoadMeshBuilder
 
         // Trackmania road textures run along U, so U follows the track and V goes across it.
         // Road textures are authored for exactly one road width (V 0..1).
-        var isRoad = edge.Key == "top";
-        var u0 = ring.Distance / (isRoad ? s.RoadTextureLength : s.TextureScale);
+        var isRoad = edge.Key == "top" || edge.RoadAcross is not null;
+        var u0 = ring.Distance / (isRoad ? s.RoadTextureLength : edge.Tex is not null ? CurbTextureLength : s.TextureScale);
         // Road texture across: the position on the surface, not the column fraction (columns are spread by need).
         var (t0, t1) = edge.Arc is { } surface ? (surface.S0, surface.S1) : (0, 0);
         var acrossFraction = edge.Arc is not null && t1 != t0 ? (across - t0) / (t1 - t0) : f;
+        if (edge.RoadAcross is { } past)
+        {
+            // The road under a curb's lip: as the driving surface (which goes from the right edge to the left), on past its edge.
+            across = past.A + (past.B - past.A) * f;
+            acrossFraction = (ring.Width * 0.5 - across) / Math.Max(1e-6, ring.Width);
+        }
         var inset = edge.Material.Link.StartsWith("Road") ? s.RoadTextureInset : 0;
-        var v0 = isRoad ? inset + acrossFraction * (1 - 2 * inset) : len * f / s.TextureScale;
+        var v0 = isRoad ? inset + acrossFraction * (1 - 2 * inset) : edge.Tex is { } tex ? tex.A + (tex.B - tex.A) * f : len * f / s.TextureScale;
         if (isRoad && edge.Material.Name.StartsWith("RoadWood", StringComparison.Ordinal))
         {
             // The game's wooden road: its planks run along the road, the texture 16 m wide and long, its middle on the
@@ -928,6 +1166,23 @@ public static class RoadMeshBuilder
         }
         foreach (var (key, band) in SharedBands)
             result[key] = result[band];
+        // The other border styles' edges: no bands of their own (see SharedBands: the roads' lightmaps stay where they
+        // are). Their outer faces and bottoms use the plain box's; the outline between the road's edge and the outer face
+        // shares out the box's inner face and top, by length.
+        foreach (var style in CurbStyles)
+        {
+            var tag = "@" + style.Tag;
+            foreach (var key in new[] { "rb_out", "lb_out", "rb_bot", "lb_bot", "rb_shut", "lb_shut" })
+                result[key + tag] = result[key];
+            var (r0, r1) = (result["rb_top"].Item1, result["rb_in"].Item2);
+            var (l0, l1) = (result["lb_in"].Item1, result["lb_top"].Item2);
+            for (var i = 0; i + 1 < style.Corners.Length; i++)
+            {
+                // Right: drawn from the outer face inwards; left: from the road's edge outwards.
+                result[$"rb_i{i}{tag}"] = (r0 + (r1 - r0) * (1 - style.Shares[i + 1]), r0 + (r1 - r0) * (1 - style.Shares[i]));
+                result[$"lb_i{i}{tag}"] = (l0 + (l1 - l0) * style.Shares[i], l0 + (l1 - l0) * style.Shares[i + 1]);
+            }
+        }
         return result;
     }
 }

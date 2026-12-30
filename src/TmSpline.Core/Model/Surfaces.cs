@@ -18,7 +18,23 @@ public static class Surfaces
     /// <summary>Shiny yellow plastic with Plastic physics (as on inflatable items): grindable, bouncy.</summary>
     public static readonly TmMaterial PlasticBorder = new("BorderPlastic", "CustomPlasticShiny", "Plastic", "E8B020");
 
+    /// <summary>
+    /// The rally castle road's stone kerb. Not in the importer's material library: imported as the track borders (the
+    /// same UV layers) and then made the game's own material (<see cref="TmMaterial.GamePath"/>, as the cliffs' rock).
+    /// </summary>
+    public static readonly TmMaterial CastleBorder = new("BorderCastle", "TrackBorders", GamePath: @"Stadium\Media\Material\ThemeRallyCastleBorders");
+    /// <summary>The trim strip along the game's open roads.</summary>
+    public static readonly TmMaterial TrimBorder = new("BorderTrim", "OpenTechBorders");
+
     public static TmMaterial BorderOf(BorderMaterial material) => material == BorderMaterial.Plastic ? PlasticBorder : Border;
+
+    /// <summary>A border's material: the plastic where the segment asks for it, else the one its shape has in the game.</summary>
+    public static TmMaterial BorderOf(BorderMaterial material, BorderStyle style) => material == BorderMaterial.Plastic ? PlasticBorder : style switch
+    {
+        BorderStyle.Castle => CastleBorder,
+        BorderStyle.Trim => TrimBorder,
+        _ => Border,
+    };
     /// <summary>Underside and plain side walls: near-black matte concrete, like the native roads.</summary>
     public static readonly TmMaterial Underside = new("Underside", "CustomConcrete", Color: "141416");
 

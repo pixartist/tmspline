@@ -6,6 +6,8 @@ using TmSpline.Core.Model;
 // leave the slab closed), triangle counts and placements. Usage: ObjectCheck <track.json> [--coarse]
 if (args[0] == "--catalogue") { Items.Catalogue(); return; }
 if (args[0] == "--items") { Environment.ExitCode = args.Skip(1).Sum(Items.Run); return; }
+if (args[0] == "--hash") { foreach (var path in args.Skip(1)) Hash.Run(path); return; }
+if (args[0] == "--section") { Section.Run(args.Skip(1).ToArray()); return; }
 if (args[0] == "--sizes") { Sizes.Run(args[1], Enum.Parse<MeshQuality>(args[2], true)); return; }
 var track = TrackJson.Parse(File.ReadAllText(args[0]));
 var coarse = args.Contains("--coarse");

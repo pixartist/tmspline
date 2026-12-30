@@ -55,7 +55,7 @@ function restoreScenery(saved: Record<string, unknown>): void {
   t.seed = whole(own.seed, 0, 999999, 0);
 }
 import {
-  appendPoint, CUT_PROFILES, type CutProfile, FILL_PROFILES, type FillProfile, MAP_ENVIRONMENTS, TERRAIN_QUALITIES, type MapEnvironment, type TerrainQuality, BORDER_MATERIALS, UNDERSIDE_MATERIALS, type UndersideMaterial, clampShape, DEFAULT_GATE_HEIGHT, BUMP_PATTERNS, ROAD_SIGNS, ROAD_SIGN_LABELS, SIGN_SIDES, cloneMap, DIRECTIONAL_EFFECTS, EFFECT_LABELS, smoothPoints, wrapBank, deletePoint, EFFECT_SURFACES, EFFECTS, newMap, parseMap, SHAPE_PRESETS, SURFACES, syncSegments,
+  appendPoint, BORDER_CHOICES, borderChoice, setBorderChoice, type BorderChoice, CUT_PROFILES, type CutProfile, FILL_PROFILES, type FillProfile, MAP_ENVIRONMENTS, TERRAIN_QUALITIES, type MapEnvironment, type TerrainQuality, BORDER_MATERIALS, UNDERSIDE_MATERIALS, type UndersideMaterial, clampShape, DEFAULT_GATE_HEIGHT, BUMP_PATTERNS, ROAD_SIGNS, ROAD_SIGN_LABELS, SIGN_SIDES, cloneMap, DIRECTIONAL_EFFECTS, EFFECT_LABELS, smoothPoints, wrapBank, deletePoint, EFFECT_SURFACES, EFFECTS, newMap, parseMap, SHAPE_PRESETS, SURFACES, syncSegments,
   GATE_HEIGHT, GATE_RING_HEIGHT, GATES, gateLook, type GateLook, ITEM_COLORS, OBJECT_KINDS, OBJECT_SHAPES, type ItemColor, type BorderMaterial, type BumpPattern, type RoadSignKind, type SignSide, type Effect, type ObjectShape, type Surface, type Track, type TrackMap, type TrackObject, type TrackObjectKind, type TrackPoint,
 } from "./track";
 
@@ -667,7 +667,7 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
   const seg = s?.kind === "segment" ? t.segments[s.index] : undefined;
   const obj = s?.kind === "object" ? t.objects[s.index] : undefined;
   const key = `${editor.active}/${editor.map.tracks.length}:${s?.kind}:${s && "index" in s ? s.index : ""}:${t.points.length}:${t.closed}:${seg?.surface}:${seg?.effect}:${seg?.borders}:${seg?.borderMaterial}:${seg?.underside}:${seg?.undersideMaterial}:${seg?.bumps}:${seg?.signs}`
-    + `:${(s?.kind === "point" || s?.kind === "handle") ? `${t.points[s.index]?.borders}:${(t.points[s.index]?.edgeAnchor ?? 0) > 0}:${t.points[s.index]?.waypoint}:${editor.map.tracks.flatMap((tr) => tr.points.map((q) => q.checkpointGroup ?? 0)).join(",")}:${profileChoice}:${Object.keys(loadProfiles()).join("/")}` : ""}`
+    + `:${(s?.kind === "point" || s?.kind === "handle") ? `${t.points[s.index]?.borders}:${t.points[s.index]?.borderStyle ?? ""}:${(t.points[s.index]?.edgeAnchor ?? 0) > 0}:${t.points[s.index]?.waypoint}:${editor.map.tracks.flatMap((tr) => tr.points.map((q) => q.checkpointGroup ?? 0)).join(",")}:${profileChoice}:${Object.keys(loadProfiles()).join("/")}` : ""}`
     + `:${t.objects.length}:${obj?.kind}:${obj?.repeat ? (obj.repeat.count > 0 ? 2 : 1) : 0}:${obj?.on ?? ""}:${obj?.item ?? ""}:${!!itemCatalog()}:${obj?.shape}:${obj?.look ?? ""}:${obj?.gate ?? ""}:${obj?.checkpointGroup ?? ""}:${editor.map.tracks.flatMap((tr) => tr.objects.map((q) => q.checkpointGroup ?? 0)).join(",")}:${t.closed}:${editor.map.blocks.length}:${!!editor.library}`
     + `:${scenery.mode}:${scenery.hills}:${scenery.cliffs === 0}:${scenery.forest === "none"}:${!!editor.map.terrain}:${paint.brush}:${editor.map.environment ?? ""}`
     + `:${s?.kind === "item" ? `${editor.map.items?.[s.index]?.name}:${editor.map.items?.length}` : ""}`
@@ -885,15 +885,14 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
       tr.points[s.index].edgeAnchor = v / 100;
       clampShape(tr.points[s.index]);
     }, false, `edgeAnchor:${s.index}`));
-    checkbox(root, "Borders", () => p().borders, (v) => editor.edit((tr) => {
-      tr.points[s.index].borders = v;
+    selectField(root, "Borders", BORDER_CHOICES, () => borderChoice(p()), (v) => editor.edit((tr) => {
+      setBorderChoice(tr.points[s.index], v as BorderChoice);
       syncSegments(tr);
-    }, true));
-    if (p().borders)
+    }, true), false, BORDER_LABELS);
+    if (p().borders && borderChoice(p()) !== "Trim")
       rangeField(root, "Border m", 0.2, 8, 0.1, () => p().borderHeight,
         (v) => editor.edit((tr) => (tr.points[s.index].borderHeight = v), false, `borderHeight:${s.index}`));
-    else
-      hint(root, "No borders here: they fade out from the previous point to this one and back in towards the next.");
+    hint(root, BORDER_HINTS[borderChoice(p())]);
     buttonRow(root, SHAPE_PRESETS.map((preset) => ({
       label: preset.label,
       onClick: () => editor.edit((tr) => {
@@ -1080,6 +1079,14 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
         + "Tab (or Free) turns it into a free block, which can be anywhere and at any angle.");
   } else if (s?.kind === "points") {
     section(`${s.indices.length} points`);
+    // The same borders on all of them (shown as mixed while they differ).
+    const choices = () => new Set(s.indices.map((i) => editor.track.points[i]).filter(Boolean).map(borderChoice));
+    selectField(root, "Borders", ["", ...BORDER_CHOICES], () => (choices().size === 1 ? [...choices()][0] : ""), (v) => {
+      if (v) editor.edit((tr) => {
+        for (const i of s.indices) if (tr.points[i]) setBorderChoice(tr.points[i], v as BorderChoice);
+        syncSegments(tr);
+      }, true);
+    }, false, { "": "(mixed)", ...BORDER_LABELS });
     buttonRow(root, [
       { label: "Deselect", onClick: () => editor.select(null) },
       { label: "Delete", onClick: removePoint },
@@ -1368,6 +1375,16 @@ function numberField(root: HTMLElement, label: string, get: () => number, set: (
 }
 
 /** Slider plus number field. The number field may accept a wider range (`inputLimit`) than the slider shows. */
+const BORDER_LABELS: Record<BorderChoice, string> = { None: "None", Simple: "Simple", Road: "Trackmania road", Castle: "Castle kerb", Trim: "Flat trim" };
+const BORDER_HINTS: Record<BorderChoice, string> = {
+  None: "No borders here: they fade out from the previous point to this one and back in towards the next.",
+  Simple: "A plain box on the road's edge: the lightest border.",
+  Road: "The curb of the game's road blocks: its lip reaches in over the road's edge, and the road runs on half a metre under it. "
+    + "It takes the same room as the simple border, but more triangles (a flat road gets about 40 % heavier).",
+  Castle: "The stone kerb of the game's rally castle road: low, its top sloping away from the road.",
+  Trim: "The flat strip along the game's open roads: 2 m wide and level with the road, so nothing holds the car on it.",
+};
+
 function rangeField(root: HTMLElement, label: string, min: number, max: number, step: number, get: () => number, set: (v: number) => void,
   inputLimit?: number) {
   const r = row(root, label);
@@ -1420,8 +1437,8 @@ function buttonRow(root: HTMLElement, buttons: { label: string; onClick: () => v
 // ---- saved point profiles ---------------------------------------------------------------------
 
 /** A point's cross-section settings, saved under a name (not its position, handles, bank or waypoint). */
-type PointProfile = Pick<TrackPoint, "width" | "curve" | "flat" | "sausage" | "edgeAnchor" | "borders" | "borderHeight">;
-const PROFILE_FIELDS = ["width", "curve", "flat", "sausage", "edgeAnchor", "borders", "borderHeight"] as const;
+type PointProfile = Pick<TrackPoint, "width" | "curve" | "flat" | "sausage" | "edgeAnchor" | "borders" | "borderStyle" | "borderHeight">;
+const PROFILE_FIELDS = ["width", "curve", "flat", "sausage", "edgeAnchor", "borders", "borderStyle", "borderHeight"] as const;
 /** Shared by all tracks (per `?session`, like the autosave). */
 const PROFILES_KEY = SESSION ? `tmspline.profiles.${SESSION}` : "tmspline.profiles";
 let profileChoice = "";
@@ -1462,6 +1479,8 @@ function profileFields(root: HTMLElement, editor: Editor, index: number) {
           editor.edit((tr) => {
             const point = tr.points[index] as unknown as Record<string, unknown>;
             for (const f of PROFILE_FIELDS) if (profile[f] !== undefined) point[f] = profile[f];
+            // (A profile without a border shape has the simple one: so had every profile saved before there were shapes.)
+            if (profile.borderStyle === undefined) delete point.borderStyle;
             clampShape(tr.points[index]);
             syncSegments(tr);
           }, true);

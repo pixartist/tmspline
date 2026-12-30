@@ -266,10 +266,10 @@ public static class WaypointBuilder
         }
 
         var borders = segment.Borders;
-        // On the border, also where it is still growing (see Ring.BorderScale).
-        var baseLift = borders ? ring.BorderHeight * ring.BorderScale : 0;
-        // Posts in the middle of the curb, which reaches from the road's edge to its thickness outside.
-        var outward = borders ? settings.BorderThickness * ring.BorderScale / 2 : -BeamWidth / 2;
+        // On the border, also where it is still growing (see Ring.BorderScale): posts in the middle of the curb's top.
+        var stand = RoadMeshBuilder.CurbStand(ring, segment, settings);
+        var baseLift = stand.Lift;
+        var outward = borders ? stand.Outward : -BeamWidth / 2;
 
         // Post feet on the curbs (upright curbs: see RoadMeshBuilder.CurbPoint); without borders at the road's edge.
         (double X, double Y) Foot(int side)
@@ -285,7 +285,7 @@ public static class WaypointBuilder
         // its edge up.
         var samples = Enumerable.Range(0, 33).Select(i => RoadMeshBuilder.SurfaceSample(ring, -half + ring.Width * i / 32)).ToList();
         var lowest = samples.Min(p => p.Y);
-        var beside = (borders ? settings.BorderThickness * ring.BorderScale : 0) + BeamWidth / 2 + 0.15;
+        var beside = stand.Width + BeamWidth / 2 + 0.15;
         // A bar from the road's edge out to each post's foot holds the frame to the road: on a road bent downwards
         // (its edges tucked in under its widest place) the posts stand well clear of the edges.
         ((double X, double Y) Edge, (double X, double Y) Foot) Post(int side)
