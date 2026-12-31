@@ -126,11 +126,11 @@ interface Drag {
 }
 
 const SURFACE_COLORS: Record<string, number> = {
-  RoadTech: 0x9a9ea6, RoadDirt: 0xc0703f, RoadBump: 0xb8bfcc, RoadIce: 0xa9dcf2, RoadWood: 0xb07a4a,
+  RoadTech: 0x9a9ea6, RoadDirt: 0xc0703f, RoadBump: 0xb8bfcc, RoadIce: 0xa9dcf2, RoadWood: 0xb07a4a, Tarmac: 0x5b606b,
   PlatformTech: 0xd6d8dc, PlatformDirt: 0x9b6a45, PlatformGrass: 0x5a9e3c, PlatformIce: 0xc6ecfa,
-  PlatformPlastic: 0xf0c040, Wood: 0x8a5a33, Snow: 0xf4f7fa, Sand: 0xd9c38c, Grass: 0x4f8f2f,
+  PlatformPlastic: 0xf0c040, Wood: 0x8a5a33, Snow: 0xf4f7fa, Sand: 0xd9c38c, PenaltyGrass: 0x5f9a45, Grass: 0x4f8f2f,
   Magnet: 0x10102a, MagnetAccel: 0x1a1640, SuperMagnet: 0x261436,
-  Border: 0x3a3d44, BorderPlastic: 0xe8b020, BorderCastle: 0x8d8778, BorderTrim: 0xb9bcc2, CurbLamp: 0xf2e6b8, CurbLampCase: 0x2a2c30, CurbBracket: 0x2a2c30, Underside: 0x1a1b1e, Pillar: 0x8c9096, RoadWoodLine: 0xf4f4f4,
+  Border: 0x3a3d44, BorderPlastic: 0xe8b020, BorderCastle: 0x8d8778, BorderTrim: 0xb9bcc2, BorderWood: 0x9a6a40, CurbLamp: 0xf2e6b8, CurbLampCase: 0x2a2c30, CurbBracket: 0x2a2c30, Underside: 0x1a1b1e, Pillar: 0x8c9096, RoadWoodLine: 0xf4f4f4,
 };
 
 /** Tint for boost surfaces, keyed by the material name suffix from the core (e.g. "RoadTech_Turbo"). */
@@ -171,7 +171,14 @@ const COLORS = {
 /** Materials that are not the driving surface (their UVs are not along/across the road). */
 /** Same as RoadMeshSettings.RoadTextureInset in the core (Road* surfaces only). */
 const ROAD_TEXTURE_INSET = 0.1;
-const NO_GRID_SURFACES = { Border: 1, BorderPlastic: 1, BorderCastle: 1, BorderTrim: 1, CurbLamp: 1, CurbLampCase: 1, CurbBracket: 1, Underside: 1, Pillar: 1 };
+/**
+ * Tint over a surface's game texture, where the game's look does not tell it from another surface: tarmac has the tech
+ * road's material in game (the game has none for it yet), darker here.
+ */
+const TEXTURE_TINTS: Record<string, number> = { Tarmac: 0x8f95a3 };
+/** Surfaces with the game's road textures, which leave out a share at each edge (ROAD_TEXTURE_INSET). */
+const isRoadTextured = (surface: string) => surface.startsWith("Road") || surface === "Tarmac";
+const NO_GRID_SURFACES = { Border: 1, BorderPlastic: 1, BorderCastle: 1, BorderTrim: 1, BorderWood: 1, CurbLamp: 1, CurbLampCase: 1, CurbBracket: 1, Underside: 1, Pillar: 1 };
 
 /**
  * Draws grid lines on a road material from the "gridUv" attribute (U = distance / 32 m, V = 0..1 across): one line
@@ -4271,10 +4278,10 @@ export class Editor {
       if (texture) {
         const painted = texture.colors?.[ITEM_COLORS.indexOf(itemColor) - 1];
         road.map = this.library!.textureImage(painted ? { ...texture, texture: painted } : texture);
-        road.color.set(effect && EFFECT_COLORS[effect] !== undefined ? new THREE.Color(0xffffff).lerp(new THREE.Color(EFFECT_COLORS[effect]), 0.6) : 0xffffff);
+        road.color.set(effect && EFFECT_COLORS[effect] !== undefined ? new THREE.Color(0xffffff).lerp(new THREE.Color(EFFECT_COLORS[effect]), 0.6) : TEXTURE_TINTS[surface] ?? 0xffffff);
       }
       // Only the driving surface gets a grid; it makes banking and the cross-section's curvature readable.
-      if (!under && !(surface in NO_GRID_SURFACES)) addRoadGrid(road, surface.startsWith("Road") ? ROAD_TEXTURE_INSET : 0);
+      if (!under && !(surface in NO_GRID_SURFACES)) addRoadGrid(road, isRoadTextured(surface) ? ROAD_TEXTURE_INSET : 0);
       this.roadMaterials.set(key, road);
       m = road;
     }
@@ -4294,8 +4301,10 @@ const ROCK_MATERIALS: Record<TerrainSurface, string> = { Grass: "DecoCliff", Dir
 const GAME_MATERIALS: Record<string, string> = {
   RoadTech: "RoadTech", RoadDirt: "RoadDirt", RoadBump: "RoadBump", RoadIce: "RoadIce", PlatformTech: "PlatformTech",
   PlatformDirt: "PlatformDirt/PlatformTech", PlatformGrass: "PlatformGrass/PlatformTech", PlatformIce: "PlatformIce/PlatformTech",
-  PlatformPlastic: "PlatformPlastic/PlatformTech", Border: "TrackBorders", RoadWood: "ThemeSnowRoad",
-  BorderCastle: "ThemeRallyCastleBorders", BorderTrim: "OpenTechBorders",
+  PlatformPlastic: "PlatformPlastic/PlatformTech", Border: "TrackBorders", RoadWood: "ThemeSnowRoad", Tarmac: "RoadTech",
+  // The penalty surfaces are the hill materials (Surfaces.Road), as the own terrain's.
+  Snow: "PlatformIce/DecoHill", Sand: "PlatformDirt/DecoHill", PenaltyGrass: "DecoHill",
+  BorderCastle: "ThemeRallyCastleBorders", BorderTrim: "OpenTechBorders", BorderWood: "ThemeSnowRoadBorder",
   CurbLamp: "LightSpot", CurbLampCase: "Technics", CurbBracket: "TechnicsTrims",
 };
 

@@ -6,6 +6,42 @@ namespace TmSpline.Core.Geometry;
 public readonly record struct Triangle(int A, int B, int C, int Material, int Segment = 0);
 
 /// <summary>
+/// What a light of an item is like: the importer's settings for a spot light (the color as sRGB hex digits, the reach
+/// in meters, the cone's angles in degrees: full strength inside the inner one, none outside the outer one).
+/// </summary>
+public sealed record LightKind(string Name, string Color, double Intensity, double Distance, double InnerAngle, double OuterAngle, bool NightOnly)
+{
+    /// <summary>
+    /// The lamp under the road curb's lip, after the game's own (Light\RoadBorderSpot.Light.Gbx, read by hand: color,
+    /// strength 1.1, radius 40, spot angles 140 and 170, at night only). The game's is one spot made of two sub-lights
+    /// side by side (SubLightCountX 2), which show as two reflections below the lamp, some 0.46 m apart in a
+    /// screenshot. The importer has no such setting (and a light's emitting size, as radius and length or as the
+    /// spot's sizes, changes nothing in the game), so here a lamp is two lights. This is the one that reaches as far
+    /// as the game's, and it carries most of the strength: the short one does not reach the road's middle, and with
+    /// half the strength each the road looked darker than the game's (0.8 looked closer to it than 0.55).
+    /// </summary>
+    /// <remarks>
+    /// Both cannot reach that far: the game leaves lights out where more than about sixteen of an item's reach a
+    /// point, which shows as dark blades on the road (seen with two of 35 m per lamp: sixteen on most of the road,
+    /// eighteen in the blades, each where the reach of two lamps 64 m apart met). One of 40 m per lamp makes ten at
+    /// most on a road alone, the short one four more.
+    /// </remarks>
+    public static readonly LightKind CurbLamp = new("Lamp", "F1EDE2", 0.8, 40, 140, 170, NightOnly: true);
+
+    /// <summary>
+    /// The lamp's other light, for its second reflection and the road's edge: half the game's strength, with a short
+    /// reach (16 m still shows as a reflection; 5 m did not).
+    /// </summary>
+    public static readonly LightKind CurbLampNear = CurbLamp with { Name = "LampNear", Intensity = 0.55, Distance = 16 };
+}
+
+/// <summary>
+/// A spot light of an item: where it is, which way it shines and which way is up for it, in the item's own frame.
+/// (The up is the game lamp's: its sideways axis along the road.)
+/// </summary>
+public sealed record MeshLight(Vector3 Position, Vector3 Direction, Vector3 Up, LightKind Kind);
+
+/// <summary>
 /// One exportable mesh (becomes one item). Positions are in the item's local frame: for normal chunks that is the
 /// shared track origin without rotation (so seams between chunks are bit-identical); chunks with a directional
 /// effect (boost) are rotated so their local +Z points along the effect direction.
@@ -53,6 +89,8 @@ public sealed class MeshChunk
     public IEnumerable<TmMaterial> AllMaterials => Materials.Concat(NotCollidable.SelectMany(c => c.Materials)).Distinct();
     /// <summary>Spawn points (exported as empty "_socket_start" objects): item-local position and rotation in degrees (FBX XYZ order).</summary>
     public List<(Vec3d Position, Vec3d RotationDegrees)> Sockets { get; } = new();
+    /// <summary>Lights (exported as light objects, with their settings in the MeshParams).</summary>
+    public List<MeshLight> Lights { get; } = new();
     public List<Vector3> Positions { get; } = new();
     public List<Vector3> Normals { get; } = new();
     public List<Vector2> Uv0 { get; } = new();
@@ -108,7 +146,7 @@ public sealed class RoadMeshSettings
     public double MaxChunkLength { get; set; } = 128.0;
     /// <summary>Texture tiling for the base UV layer, in meters per UV unit.</summary>
     public double TextureScale { get; set; } = 8.0;
-    /// <summary>Length of one road texture repeat along the track, in meters. Across the road the texture always spans the full width.</summary>
+    /// <summary>Length of one road texture repeat along the track, in meters. Across the road the texture always spans the full width (see <see cref="RoadTextureEdge"/>).</summary>
     public double RoadTextureLength { get; set; } = 32.0;
     /// <summary>
     /// Share of the road texture (0..0.5) left out on each side, for the Road* materials. Their textures run on under the
@@ -118,6 +156,18 @@ public sealed class RoadMeshSettings
     /// same layout (meters per texture and where it is cut off) is 10 %.
     /// </summary>
     public double RoadTextureInset { get; set; } = 0.1;
+    /// <summary>
+    /// Share of the road texture, inside the inset on each side, that is the road's edge: the coloured band and the white
+    /// line of the Road* textures (RoadTech: v 0.11 to 0.195, RoadBump the same, RoadIce's red line at 0.186). This part
+    /// keeps its width in meters whatever the road's width (see <see cref="RoadTextureWidth"/>); only the texture's
+    /// middle is stretched over the rest. 0: the whole texture is stretched across the road.
+    /// </summary>
+    public double RoadTextureEdge { get; set; } = 0.1;
+    /// <summary>
+    /// The road width at which the Road* textures lie at the game's own scale (the game's road, where the texture
+    /// inside the insets is exactly as wide as the road). The edge part is as wide as it is there, at every width.
+    /// </summary>
+    public double RoadTextureWidth { get; set; } = TrackPoint.DefaultWidth;
     /// <summary>Directional effects (boost) are split into chunks of at most this length, each aimed separately.</summary>
     public double EffectChunkLength { get; set; } = 8.0;
     public RotationConvention Rotation { get; set; } = RotationConvention.Default;
@@ -148,6 +198,11 @@ public static class RoadMeshBuilder
         public (double A, double B)? RoadAcross { get; init; }
         /// <summary>A straight edge of a curb textured as the game's: the texture's v at its two ends (u: once per <see cref="CurbTextureLength"/> along the road).</summary>
         public (double A, double B)? Tex { get; init; }
+        /// <summary>
+        /// With <see cref="Tex"/>: the texture lies the other way round, its u across (Tex is u at the two ends) and its
+        /// v along the road, once per this many meters.
+        /// </summary>
+        public double? TexAlong { get; init; }
     }
 
     /// <summary>The game's curb textures repeat once per block along the road, meters.</summary>
@@ -169,6 +224,11 @@ public static class RoadMeshBuilder
         double OuterTex, bool OuterIsBorder)
     {
         public double Width => Corners[^1].Out;
+        /// <summary>
+        /// Not 0: the style's texture lies the other way round, <see cref="Tex"/> being its u at the corners, and its v
+        /// runs along the road once per this many meters.
+        /// </summary>
+        public double Along { get; init; }
         /// <summary>
         /// A bar along the curb, apart from its outline (the road curb's, in front of the recess under its lip: it keeps
         /// wheels out of there): its corners, drawn as the outline's (on the left: each face's outside on the right of its
@@ -208,6 +268,8 @@ public static class RoadMeshBuilder
     /// <param name="OnLip">Hangs under the curb's lip (and goes up with it under a higher curb); else it stands on the road.</param>
     private sealed record CurbPiece(double Every, double First, bool OnLip, (TmMaterial Material, (double Out, double Up, double Along, double U, double V)[] Corners)[] Parts)
     {
+        /// <summary>The lights the piece gives: where each is (in the curb's frame, as the corners) and which way it shines (out, up).</summary>
+        public ((double Out, double Up, double Along) At, (double Out, double Up) Towards, LightKind Kind)[] Lights { get; init; } = [];
         public (double Out, double Up, double Along) Min { get; } = (Parts.SelectMany(p => p.Corners).Min(c => c.Out),
             Parts.SelectMany(p => p.Corners).Min(c => c.Up), Parts.SelectMany(p => p.Corners).Min(c => c.Along));
         public (double Out, double Up, double Along) Max { get; } = (Parts.SelectMany(p => p.Corners).Max(c => c.Out),
@@ -232,7 +294,9 @@ public static class RoadMeshBuilder
     /// <summary>
     /// The lamps under the road curb's lip (the game's RoadTechStraight has one every 16 m, 8 m from the block's end): a
     /// lit panel that faces the road, in a housing. Of the game's housing only what can be seen from the road: without its
-    /// top (it lies against the lip) and its back (it faces the curb's inner face).
+    /// top (it lies against the lip) and its back (it faces the curb's inner face). Its light as in the game's lamp
+    /// (Prefab\TreeGen\RoadBorderSpot): in the panel's middle, just in front of it, towards the road and 11° down;
+    /// its two sub-lights as two lights here, to both sides of that (see <see cref="LightKind.CurbLamp"/>).
     /// </summary>
     private static readonly CurbPiece CurbLamp = new(16, 8, OnLip: true, new[]
     {
@@ -253,7 +317,14 @@ public static class RoadMeshBuilder
         (0.088, 0.528, 0.00, -0.983, 0.977), (0.034, 0.799, 0.00, -0.983, 0.023), (0.083, 0.797, 0.28, 0.000, 0.085),
         (0.083, 0.797, 0.28, 0.000, 0.085), (0.133, 0.549, 0.28, -0.000, 0.915), (0.088, 0.528, 0.00, -0.983, 0.977),
         }),
-    });
+    })
+    {
+        Lights =
+        [
+            ((0.058, 0.677, -0.23), (-0.981, -0.196), LightKind.CurbLamp),
+            ((0.058, 0.677, 0.23), (-0.981, -0.196), LightKind.CurbLampNear),
+        ],
+    };
 
     private static readonly CurbPiece[] RoadCurbPieces = { CurbBracket, CurbLamp };
     /// <summary>Below this share of their size the curb's pieces are left out (where borders fade in or out).</summary>
@@ -286,7 +357,15 @@ public static class RoadMeshBuilder
     private static readonly CurbStyle TrimCurb = new("T", 0,
         new[] { (0.0, 0.0), (2.0, 0.0) }, new[] { (0.0, 1.0) }, RoadEdges: 0, OuterTex: 0, OuterIsBorder: false);
 
-    private static readonly CurbStyle[] CurbStyles = { RoadCurb, CastleCurb, TrimCurb };
+    /// <summary>
+    /// The wooden strip along the game's snow road (measured on SnowRoadStraight): 1 m wide, level with the road (the
+    /// game's has a 7 cm bevel at its outer edge, left out). Its planks' texture is 2 m wide across the strip, from the
+    /// road's edge out, and 16 m long along the road, as the road's own.
+    /// </summary>
+    private static readonly CurbStyle WoodCurb = new("W", 0,
+        new[] { (0.0, 0.0), (1.0, 0.0) }, new[] { (0.0, 0.5) }, RoadEdges: 0, OuterTex: 0, OuterIsBorder: false) { Along = 16 };
+
+    private static readonly CurbStyle[] CurbStyles = { RoadCurb, CastleCurb, TrimCurb, WoodCurb };
 
     /// <summary>
     /// The shape a segment's borders are built in. (As solids to cut the land by, the road curb is the plain box: it
@@ -301,6 +380,7 @@ public static class RoadMeshBuilder
         BorderStyle.Road => RoadCurb,
         BorderStyle.Castle => CastleCurb,
         BorderStyle.Trim => TrimCurb,
+        BorderStyle.Wood => WoodCurb,
         _ => null,
     };
 
@@ -340,6 +420,26 @@ public static class RoadMeshBuilder
     {
         /// <summary>The arc never gets shorter than this share of a side, so a 100 % sausage keeps a hint of a crown.</summary>
         private const double MinArcShare = 0.01;
+
+        /// <summary>
+        /// For a surface over the full width with a pinned column (see <see cref="At"/>): how many columns it has, which
+        /// one (counted in from either edge) is pinned, and where (distance from the center).
+        /// </summary>
+        public int Columns { get; init; }
+        public int PinColumn { get; init; }
+        public double PinAt { get; init; }
+        /// <summary>The column (counted in from either edge) that lies on the texture's edge line, 0 without one.</summary>
+        public int PinnedColumn => PinColumn > 0 && PinColumn * 2 < Columns && Half > 0 && PinAt > 0 && PinAt < Half ? PinColumn : 0;
+
+        /// <summary>
+        /// The full-width surface with its columns: one column on each side (<paramref name="layout"/>'s Pin, counted in
+        /// from the edge) lies where the road texture's edge part ends, so the texture can change its scale there.
+        /// </summary>
+        public static SurfaceArc For(Ring ring, double s0, double s1, double lift, double normalSign, RoadMeshSettings settings, ColumnLayout layout) =>
+            For(ring, s0, s1, lift, normalSign, settings) with
+            {
+                Columns = layout.Count, PinColumn = layout.Pin, PinAt = ring.Width / 2 - TextureEdge(ring.Width, settings),
+            };
 
         public static SurfaceArc For(Ring ring, double s0, double s1, double lift, double normalSign, RoadMeshSettings settings)
         {
@@ -394,39 +494,100 @@ public static class RoadMeshBuilder
             (Half - B) / ColumnWidth
         );
 
+        /// <summary>The place of s in "column space": the columns a surface from the center to s needs (signed like s).</summary>
+        private double ToT(double s)
+        {
+            var (wf, wa, ws) = Weights();
+            var a = Math.Min(Math.Abs(s), Half);
+            var t = a <= A ? (A > 0 ? a / A * wf : 0)
+                : a <= B ? wf + (B > A ? (a - A) / (B - A) * wa : 0)
+                : wf + wa + (Half > B ? (a - B) / (Half - B) * ws : 0);
+            return s < 0 ? -t : t;
+        }
+
+        private double FromT(double t)
+        {
+            var (wf, wa, ws) = Weights();
+            var a = Math.Abs(t);
+            var s = a <= wf ? (wf > 0 ? a / wf * A : 0)
+                : a <= wf + wa ? A + (wa > 0 ? (a - wf) / wa : 0) * (B - A)
+                : B + (ws > 0 ? (a - wf - wa) / ws : 0) * (Half - B);
+            return (t < 0 ? -1 : 1) * Math.Min(s, Half);
+        }
+
+        /// <summary>The share (0..1) of one side's columns, spread by need, that lie further out than |s|.</summary>
+        public double ColumnShareBeyond(double s)
+        {
+            var (wf, wa, ws) = Weights();
+            var all = wf + wa + ws;
+            return all > 0 ? 1 - Math.Abs(ToT(s)) / all : 0;
+        }
+
         /// <summary>
         /// Surface coordinate of column fraction f (0..1 from S0 to S1). Columns are spread by need, so a narrow,
-        /// sharp crown gets enough of them while flat and straight parts get few.
+        /// sharp crown gets enough of them while flat and straight parts get few. With a pinned column (the full-width
+        /// surface, see <see cref="PinColumn"/>) that column lies exactly at <see cref="PinAt"/> on both sides; the
+        /// others keep their spread, between the center and the pin and between the pin and the edge.
         /// </summary>
         public double At(double f)
+        {
+            var s = Spread(f);
+            if (PinColumn <= 0 || PinColumn * 2 >= Columns || Half <= 0)
+                return s;
+            // Where the pinned column would lie by need alone (the same distance from the center on both sides).
+            var own = Math.Abs(Spread((double)PinColumn / Columns));
+            if (own <= 0 || own >= Half || PinAt <= 0 || PinAt >= Half)
+                return s;
+            var a = Math.Abs(s);
+            var moved = a >= own ? PinAt + (a - own) / (Half - own) * (Half - PinAt) : a / own * PinAt;
+            return s < 0 ? -moved : moved;
+        }
+
+        private double Spread(double f)
         {
             if (Half <= 0)
                 return S0 + (S1 - S0) * f;
             // Spread by need in "column space" between the ends' own column coordinates, so the ends land exactly on S0
             // and S1 also when the surface stops short of the full width.
-            var (wf, wa, ws) = Weights();
-            var (fa, fb, fh) = (A, B, Half);
-            double ToT(double s)
-            {
-                var a = Math.Min(Math.Abs(s), fh);
-                var t = a <= fa ? (fa > 0 ? a / fa * wf : 0)
-                    : a <= fb ? wf + (fb > fa ? (a - fa) / (fb - fa) * wa : 0)
-                    : wf + wa + (fh > fb ? (a - fb) / (fh - fb) * ws : 0);
-                return s < 0 ? -t : t;
-            }
-            double FromT(double t)
-            {
-                var a = Math.Abs(t);
-                var s = a <= wf ? (wf > 0 ? a / wf * fa : 0)
-                    : a <= wf + wa ? fa + (wa > 0 ? (a - wf) / wa : 0) * (fb - fa)
-                    : fb + (ws > 0 ? (a - wf - wa) / ws : 0) * (fh - fb);
-                return (t < 0 ? -1 : 1) * Math.Min(s, fh);
-            }
             if (f <= 0) return S0;
             if (f >= 1) return S1;
             var (t0, t1) = (ToT(S0), ToT(S1));
             return FromT(t0 + (t1 - t0) * f);
         }
+    }
+
+    /// <summary>
+    /// The columns of the driving surface at a ring: how many, and which one, counted in from either edge, lies where
+    /// the road texture's edge part ends (0: none).
+    /// </summary>
+    private readonly record struct ColumnLayout(int Count, int Pin);
+
+    /// <summary>
+    /// Width in meters of the road texture's edge part on each side of a road this wide: as on the game's road (see
+    /// <see cref="RoadMeshSettings.RoadTextureEdge"/>), and never more than a quarter of the road, so on a narrow road
+    /// the two edges shrink with it and half of it stays for the texture's middle.
+    /// </summary>
+    private static double TextureEdge(double width, RoadMeshSettings s)
+    {
+        var shown = 1 - 2 * s.RoadTextureInset;
+        return shown <= 0 || s.RoadTextureEdge <= 0 ? 0 : Math.Min(s.RoadTextureEdge * s.RoadTextureWidth / shown, width / 4);
+    }
+
+    /// <summary>
+    /// The Road* textures' v across the road, for a place <paramref name="fraction"/> of the way from the right edge to
+    /// the left one (below 0 and above 1: on past the edge, under a curb's lip). The edge part on each side has its own
+    /// width in meters (<see cref="TextureEdge"/>) at every road width; the texture's middle lies over the rest. At the
+    /// game's road width this is the texture laid straight across.
+    /// </summary>
+    private static double RoadTextureAcross(double fraction, double width, RoadMeshSettings s)
+    {
+        var (inset, share, edge) = (s.RoadTextureInset, s.RoadTextureEdge, TextureEdge(width, s));
+        if (edge <= 0 || width <= 0 || inset + share >= 0.5)
+            return inset + fraction * (1 - 2 * inset);
+        var left = fraction > 0.5;
+        var d = (left ? 1 - fraction : fraction) * width;
+        var v = d <= edge ? inset + d / edge * share : inset + share + (d - edge) / (width / 2 - edge) * (0.5 - inset - share);
+        return left ? 1 - v : v;
     }
 
     /// <summary>
@@ -675,7 +836,8 @@ public static class RoadMeshBuilder
                     }
 
                     var (m, n) = (edge.Columns, edgeNext.Columns);
-                    if (m == n)
+                    var (pin, pinNext) = (edge.Arc?.PinnedColumn ?? 0, edgeNext.Arc?.PinnedColumn ?? 0);
+                    if (m == n && pin == pinNext)
                         for (var c = 0; c < m; c++)
                         {
                             Tri((0, c), (1, c), (1, c + 1));
@@ -683,15 +845,23 @@ public static class RoadMeshBuilder
                         }
                     else
                     {
-                        // Where the column count changes (first interval of a segment): zip the two rows together by
-                        // their position across the road, so both rings keep their exact vertices and nothing cracks.
-                        int i = 0, j = 0;
-                        while (i < m || j < n)
+                        // Where the columns change (first interval of a segment with another count or another pinned
+                        // column): zip the two rows together, so both rings keep their exact vertices and nothing
+                        // cracks. Part by part between the columns that mean the same on both rows (the edges, the
+                        // texture's edge lines, the center line), so those lines run along the mesh's edges and no
+                        // triangle reaches across one: the texture's edge would step sideways there.
+                        var (stops, stopsNext) = ColumnStops(m, pin, n, pinNext);
+                        for (var part = 0; part + 1 < stops.Length; part++)
                         {
-                            if (i < m && (j == n || (double)(i + 1) / m < (double)(j + 1) / n))
-                                Tri((0, i), (1, j), (0, ++i));
-                            else
-                                Tri((0, i), (1, j), (1, ++j));
+                            var (a0, a1, b0, b1) = (stops[part], stops[part + 1], stopsNext[part], stopsNext[part + 1]);
+                            int i = a0, j = b0;
+                            while (i < a1 || j < b1)
+                            {
+                                if (i < a1 && (j == b1 || (double)(i + 1 - a0) / (a1 - a0) < (double)(j + 1 - b0) / (b1 - b0)))
+                                    Tri((0, i), (1, j), (0, ++i));
+                                else
+                                    Tri((0, i), (1, j), (1, ++j));
+                            }
                         }
                     }
                 }
@@ -712,6 +882,16 @@ public static class RoadMeshBuilder
         chunks.RemoveAll(c => c.Triangles.Count == 0);
         return chunks;
     }
+
+    /// <summary>
+    /// The columns of two rows (of <paramref name="m"/> and <paramref name="n"/> columns) that mean the same on both, in
+    /// order across and one to one: the two edges, the center line where both have a column there (even counts), and
+    /// the columns on the texture's two edge lines where both rows have them (their pinned column, 0 without one).
+    /// </summary>
+    private static (int[] Row, int[] Next) ColumnStops(int m, int pin, int n, int pinNext) =>
+        m % 2 != 0 || n % 2 != 0 ? (new[] { 0, m }, new[] { 0, n })
+        : pin > 0 && pinNext > 0 ? (new[] { 0, pin, m / 2, m - pin, m }, new[] { 0, pinNext, n / 2, n - pinNext, n })
+        : (new[] { 0, m / 2, m }, new[] { 0, n / 2, n });
 
     /// <summary>
     /// The curb's pieces (lamps, brackets) whose place along the track is between two rings, on both curbs: each corner
@@ -785,6 +965,15 @@ public static class RoadMeshBuilder
                             chunk.Triangles.Add(side < 0 ? new Triangle(first, first + 2, first + 1, m, a.Segment) : new Triangle(first, first + 1, first + 2, m, a.Segment));
                         }
                     }
+                    foreach (var light in piece.Lights)
+                    {
+                        var world = Vec3d.Lerp(On(a, shapeA, frameA, light.At.Out, light.At.Up), On(b, shapeB, frameB, light.At.Out, light.At.Up),
+                            at + light.At.Along * form / length);
+                        var (local, towards) = (chunk.Frame.ToLocal(world - itemOrigin), chunk.Frame.ToLocal((outward * light.Towards.Out + up * light.Towards.Up).Normalized()));
+                        var above = chunk.Frame.ToLocal(up.Normalized());
+                        chunk.Lights.Add(new MeshLight(new Vector3((float)local.X, (float)local.Y, (float)local.Z),
+                            new Vector3((float)towards.X, (float)towards.Y, (float)towards.Z), new Vector3((float)above.X, (float)above.Y, (float)above.Z), light.Kind));
+                    }
                 }
             }
         }
@@ -794,33 +983,59 @@ public static class RoadMeshBuilder
     /// Columns across the driving surface at every ring. Each segment gets as many as its own cross-sections need (flat
     /// roads few, bent shapes more: at least one per <see cref="RoadMeshSettings.MaxColumnAngleDegrees"/> of bend), so a
     /// single pipe does not make the whole track heavy. A ring has one count, that of the segment arriving at it; the
-    /// first interval of a segment with a different count is zipped (see Build), so the mesh stays closed.
+    /// first interval of a segment with a different count or pinned column is zipped (see Build), so the mesh stays
+    /// closed and the texture's edge lines stay on the mesh's edges.
+    /// <para>
+    /// One column on each side is pinned to where the road texture's edge part ends (see <see cref="TextureEdge"/>), on
+    /// every surface with four columns or more, so the vertices at a ring do not depend on the segment's material (a
+    /// surface without such a texture keeps its two columns on a narrow road). Which column: the one that
+    /// by need lies nearest to that place over the segment as a whole, so the line it follows does not jump from one
+    /// column to the next as the road's width changes along a segment.
+    /// </para>
     /// </summary>
-    private static int[] RingColumns(Track track, IReadOnlyList<Ring> rings, RoadMeshSettings settings, RoadBumps? bumps = null)
+    private static ColumnLayout[] RingColumns(Track track, IReadOnlyList<Ring> rings, RoadMeshSettings settings, RoadBumps? bumps = null)
     {
+        var pinned = settings.RoadTextureEdge > 0;
         int Needed(Ring r, int segment)
         {
             // With a flat middle the same bend happens over a shorter part of the width, so it needs more columns.
             var (flat, arc, straight) = SurfaceArc.For(r, 0, 0, 0, 1, settings).Weights();
             // Even, so there is always a column on the road's center line (the crown of a sausage).
-            var columns = Math.Max(2, Math.Max((int)Math.Ceiling(r.Width / settings.ColumnWidth - 1e-9), 2 * (int)Math.Ceiling(flat + arc + straight - 1e-9)));
+            // (Where the texture has an edge part at least four: an edge strip and a half of the middle on each side.)
+            var road = Surfaces.Road(track.Segments[segment].Surface, track.Segments[segment].Effect);
+            var edged = pinned && road.Link.StartsWith("Road") && !road.Name.StartsWith("RoadWood", StringComparison.Ordinal);
+            var columns = Math.Max(edged ? 4 : 2, Math.Max((int)Math.Ceiling(r.Width / settings.ColumnWidth - 1e-9), 2 * (int)Math.Ceiling(flat + arc + straight - 1e-9)));
             // Bumps across (noise, ridges, bump objects): a column every `detail` meters.
             if (bumps?.Detail(segment, alongOnly: false) is { } detail)
                 columns = Math.Max(columns, (int)Math.Ceiling(r.Width / detail - 1e-9));
             return columns + columns % 2;
         }
 
+        // The share of a side's columns that by need lie outside the texture's edge line at this ring.
+        double EdgeShare(Ring r) =>
+            SurfaceArc.For(r, 0, 0, 0, 1, settings).ColumnShareBeyond(r.Width / 2 - TextureEdge(r.Width, settings));
+
         var perSegment = new int[track.SegmentCount];
+        var (edgeShare, edgeRings) = (new double[track.SegmentCount], new int[track.SegmentCount]);
         for (var k = 0; k + 1 < rings.Count; k++)
         {
             var s = rings[k].Segment;
             perSegment[s] = Math.Max(perSegment[s], Math.Max(Needed(rings[k], s), Needed(rings[k + 1], s)));
+            edgeShare[s] += EdgeShare(rings[k]) + EdgeShare(rings[k + 1]);
+            edgeRings[s] += 2;
         }
-        var result = new int[rings.Count];
+        ColumnLayout Layout(int s)
+        {
+            var side = perSegment[s] / 2;
+            if (!pinned || side < 2 || edgeRings[s] == 0)
+                return new ColumnLayout(perSegment[s], 0);
+            return new ColumnLayout(perSegment[s], Math.Clamp((int)Math.Round(edgeShare[s] / edgeRings[s] * side), 1, side - 1));
+        }
+        var result = new ColumnLayout[rings.Count];
         for (var k = 1; k < rings.Count; k++)
-            result[k] = perSegment[rings[k - 1].Segment];
+            result[k] = Layout(rings[k - 1].Segment);
         // A closed track's first ring is its last one.
-        result[0] = track.Closed ? result[^1] : perSegment[rings[0].Segment];
+        result[0] = track.Closed ? result[^1] : Layout(rings[0].Segment);
         return result;
     }
 
@@ -829,14 +1044,15 @@ public static class RoadMeshBuilder
     /// cross-sections, all in the plane of the ring and facing out of the road. With <paramref name="curbsOnly"/> just the
     /// curbs' cross-sections (where borders start or end on running road).
     /// </summary>
-    private static void AddCap(MeshChunk chunk, Ring ring, TrackSegment segment, bool forward, int topColumns, Vec3d itemOrigin,
+    private static void AddCap(MeshChunk chunk, Ring ring, TrackSegment segment, bool forward, ColumnLayout columns, Vec3d itemOrigin,
         (double U0, double U1) band, RoadMeshSettings s, bool curbsOnly = false, bool slabOnly = false)
     {
         // As in Profile: the curbs stand on the road's edges, outside the width.
         var half = ring.Width * 0.5;
         var h = s.Thickness;
-        var top = SurfaceArc.For(ring, half, -half, 0, 1, s);
+        var top = SurfaceArc.For(ring, half, -half, 0, 1, s, columns);
         var bottom = SurfaceArc.For(ring, -half, half, -h, -1, s);
+        var topColumns = columns.Count;
         var points = new List<(double X, double Y)>();
         var triangles = new List<(int, int, int)>();
         for (var c = 0; c <= topColumns && !curbsOnly; c++)
@@ -1108,7 +1324,7 @@ public static class RoadMeshBuilder
     /// <summary>Step of the finite differences that tilt the normals of a bumpy surface, meters.</summary>
     private const double BumpStep = 0.2;
 
-    private static IEnumerable<Edge> Profile(Ring ring, TrackSegment segment, (double Start, double End, double Width) range, int topColumns, RoadMeshSettings s)
+    private static IEnumerable<Edge> Profile(Ring ring, TrackSegment segment, (double Start, double End, double Width) range, ColumnLayout columns, RoadMeshSettings s)
     {
         var width = ring.Width * 0.5;
         var h = s.Thickness;
@@ -1119,7 +1335,7 @@ public static class RoadMeshBuilder
         var half = width;
         // The driving surface goes right to left; its normal is explicit (see SurfaceArc).
         Edge Surface(string key, double lift, double sign, TmMaterial material, double s0, double s1) =>
-            new(key, 0, 0, 0, 0, topColumns, material) { Arc = SurfaceArc.For(ring, s0, s1, lift, sign, s) };
+            new(key, 0, 0, 0, 0, columns.Count, material) { Arc = SurfaceArc.For(ring, s0, s1, lift, sign, s, columns) };
 
         var curbsOnly = s.LandSolids && !segment.Underside;
         if (!curbsOnly)
@@ -1177,7 +1393,7 @@ public static class RoadMeshBuilder
                 var driven = i < style.RoadEdges;
                 var line = Line($"{(side > 0 ? "rb_i" : "lb_i")}{i}{tag}", Corner(side, a), Corner(side, b), driven ? road : border);
                 return driven ? line with { RoadAcross = (side * (half + reach[a]), side * (half + reach[b])) }
-                    : line with { Tex = side < 0 ? style.Tex[i] : (style.Tex[i].B, style.Tex[i].A) };
+                    : line with { Tex = side < 0 ? style.Tex[i] : (style.Tex[i].B, style.Tex[i].A), TexAlong = style.Along > 0 ? style.Along : null };
             }
             Edge OuterFace(string key, (double X, double Y) a, (double X, double Y) b, bool down)
             {
@@ -1307,13 +1523,31 @@ public static class RoadMeshBuilder
             acrossFraction = (ring.Width * 0.5 - across) / Math.Max(1e-6, ring.Width);
         }
         var inset = edge.Material.Link.StartsWith("Road") ? s.RoadTextureInset : 0;
-        var v0 = isRoad ? inset + acrossFraction * (1 - 2 * inset) : edge.Tex is { } tex ? tex.A + (tex.B - tex.A) * f : len * f / s.TextureScale;
+        // (The Road* textures: their edge part at its own width, see RoadTextureAcross; the others straight across.)
+        var v0 = isRoad ? (inset > 0 ? RoadTextureAcross(acrossFraction, ring.Width, s) : acrossFraction)
+            : edge.Tex is { } tex ? tex.A + (tex.B - tex.A) * f : len * f / s.TextureScale;
         if (isRoad && edge.Material.Name.StartsWith("RoadWood", StringComparison.Ordinal))
         {
             // The game's wooden road: its planks run along the road, the texture 16 m wide and long, its middle on the
             // road's middle (as on the game's SnowRoad blocks: u = 1 + across / 16, v along / 16).
             u0 = 1 + across / 16;
             v0 = -ring.Distance / 16;
+        }
+        if (edge.Tex is { } lying && edge.TexAlong is { } lyingLength)
+        {
+            u0 = lying.A + (lying.B - lying.A) * f;
+            v0 = -ring.Distance / lyingLength;
+        }
+        if (isRoad && edge.Material.Link.Contains("DecoHill", StringComparison.Ordinal))
+        {
+            // The hill materials (the penalty surfaces): their own texture by position at the hill pieces' scale, 32 m
+            // along, and across back and forth between v 0.3 and 0.7, so it never reaches the wooden strip at the
+            // texture's edge (as the land does it: TerrainMeshBuilder.GroundUv). The rest of their look is laid by
+            // world position by the game.
+            u0 = ring.Distance / 32;
+            var period = across / 32 / 0.8;
+            period -= Math.Floor(period);
+            v0 = 0.3 + 0.8 * (period < 0.5 ? period : 1 - period);
         }
         if (edge.Key is "mark_r" or "mark_l")
         {

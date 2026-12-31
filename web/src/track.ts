@@ -4,9 +4,9 @@
 export type Vec3 = [number, number, number];
 
 export const SURFACES = [
-  "RoadTech", "RoadDirt", "RoadBump", "RoadIce", "RoadWood",
+  "RoadTech", "RoadDirt", "RoadBump", "RoadIce", "RoadWood", "Tarmac",
   "PlatformTech", "PlatformDirt", "PlatformGrass", "PlatformIce", "PlatformPlastic",
-  "Wood", "Snow", "Sand", "Grass",
+  "Wood", "Snow", "Sand", "PenaltyGrass", "Grass",
   "Magnet", "MagnetAccel", "SuperMagnet",
 ] as const;
 export type Surface = (typeof SURFACES)[number];
@@ -18,15 +18,16 @@ export type UndersideMaterial = (typeof UNDERSIDE_MATERIALS)[number];
 export type BorderMaterial = (typeof BORDER_MATERIALS)[number];
 /**
  * The borders' shapes (BorderStyle in C#): Simple = a plain box; Road = the curb of the game's road blocks, with its
- * lip over the road's edge; Castle = the rally castle road's stone kerb; Trim = the flat strip along the game's open roads.
+ * lip over the road's edge; Castle = the rally castle road's stone kerb; Trim = the flat strip along the game's open roads;
+ * Wood = the flat wooden strip along the game's snow road.
  */
-export const BORDER_STYLES = ["Simple", "Road", "Castle", "Trim"] as const;
+export const BORDER_STYLES = ["Simple", "Road", "Castle", "Trim", "Wood"] as const;
 export type BorderStyle = (typeof BORDER_STYLES)[number];
 /** What a point's borders can be set to: none, or one of the shapes. */
 export const BORDER_CHOICES = ["None", ...BORDER_STYLES] as const;
 export type BorderChoice = (typeof BORDER_CHOICES)[number];
-/** The height each shape has in the game, in meters (Trim is flat: the height does nothing). */
-export const NATURAL_BORDER_HEIGHT: Record<BorderStyle, number> = { Simple: 1.0, Road: 1.0, Castle: 0.75, Trim: 0 };
+/** The height each shape has in the game, in meters (Trim and Wood are flat: the height does nothing). */
+export const NATURAL_BORDER_HEIGHT: Record<BorderStyle, number> = { Simple: 1.0, Road: 1.0, Castle: 0.75, Trim: 0, Wood: 0 };
 
 export const EFFECTS = [
   "None", "Turbo", "Turbo2", "ReactorBoost", "ReactorBoost2", "SlowMotion", "NoSteering", "NoBrakes", "FreeWheeling",

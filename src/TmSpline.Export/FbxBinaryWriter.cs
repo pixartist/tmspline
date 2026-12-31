@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Numerics;
 using System.Text;
 using TmSpline.Core.Geometry;
 
@@ -66,12 +67,12 @@ public static class FbxBinaryWriter
             new("Definitions", Children:
             [
                 new("Version", 100),
-                new("Count", 4 + (mesh.Sockets.Count > 0 ? 1 : 0)),
+                new("Count", 4 + (mesh.Sockets.Count + mesh.Lights.Count > 0 ? 1 : 0)),
                 new("ObjectType", "GlobalSettings", Children: [new("Count", 1)]),
                 new("ObjectType", "Geometry", Children: [new("Count", 1 + mesh.Triggers.Count + mesh.NotCollidable.Count)]),
-                new("ObjectType", "Model", Children: [new("Count", 1 + mesh.Triggers.Count + mesh.NotCollidable.Count + mesh.Sockets.Count)]),
+                new("ObjectType", "Model", Children: [new("Count", 1 + mesh.Triggers.Count + mesh.NotCollidable.Count + mesh.Sockets.Count + mesh.Lights.Count)]),
                 new("ObjectType", "Material", Children: [new("Count", mesh.Materials.Count + mesh.NotCollidable.Sum(c => c.Materials.Count))]),
-                .. (mesh.Sockets.Count > 0 ? [new Node("ObjectType", "NodeAttribute", Children: [new("Count", mesh.Sockets.Count)])] : Array.Empty<Node>()),
+                .. (mesh.Sockets.Count + mesh.Lights.Count > 0 ? [new Node("ObjectType", "NodeAttribute", Children: [new("Count", mesh.Sockets.Count + mesh.Lights.Count)])] : Array.Empty<Node>()),
             ]),
             new("Objects", Children: Objects(mesh).ToList()),
             new("Connections", Children: Connections(mesh).ToList()),
@@ -104,6 +105,34 @@ public static class FbxBinaryWriter
     private static long NotCollidableModelId(int i) => 4000001 + i * 1000;
     private static long NotCollidableMaterialId(int i, int m) => 4000100 + i * 1000 + m;
     private static long SocketModelId(int i) => 3000001 + i * 2;
+    private static long LightAttributeId(int i) => 5000000 + i * 2;
+    private static long LightModelId(int i) => 5000001 + i * 2;
+
+    /// <summary>The name of an item's light, in the FBX and in the MeshParams (which gives the light its settings by it).</summary>
+    public static string LightName(MeshChunk mesh, int i) => $"{mesh.Lights[i].Kind.Name}{i + 1}";
+
+    /// <summary>
+    /// The turn of a light object (degrees, FBX order: about X, then Y, then Z) that makes the game's light shine
+    /// along a direction with a given up. The game's spots shine along their +Z, with +Y up and +X to the side (as
+    /// the lamp in the game's road blocks, whose +X lies along the road). FBX lights shine along their −Y, and the
+    /// importer turns the one into the other: read back from an imported item, the light's axes X, Y, Z are the
+    /// object's X, Z, −Y.
+    /// </summary>
+    internal static (double X, double Y, double Z) LightRotation(Vector3 direction, Vector3 up)
+    {
+        var forward = Vector3.Normalize(direction);
+        var above = up - forward * Vector3.Dot(up, forward);
+        // An up along the direction says nothing: any axis across then.
+        above = above.LengthSquared() < 1e-8f ? Vector3.Cross(forward, MathF.Abs(forward.X) < 0.9f ? Vector3.UnitX : Vector3.UnitY) : above;
+        above = Vector3.Normalize(above);
+        var side = Vector3.Cross(above, forward);
+        // The object's axes in the item: X the light's side, Y against its direction, Z its up. The angles of Rz·Ry·Rx from them.
+        var (x, y, z) = (side, -forward, above);
+        const double deg = 180 / Math.PI;
+        return Math.Abs(x.Z) > 0.999999
+            ? (Math.Atan2(-z.Y, y.Y) * deg, Math.Asin(Math.Clamp(-x.Z, -1, 1)) * deg, 0)
+            : (Math.Atan2(y.Z, z.Z) * deg, Math.Asin(Math.Clamp(-x.Z, -1, 1)) * deg, Math.Atan2(x.Y, x.X) * deg);
+    }
 
     private static IEnumerable<Node> Objects(MeshChunk mesh)
     {
@@ -142,6 +171,46 @@ public static class FbxBinaryWriter
                     P("Lcl Translation", "Lcl Translation", "", "A", position.X * 100, position.Y * 100, position.Z * 100),
                     P("Lcl Rotation", "Lcl Rotation", "", "A", rotation.X, rotation.Y, rotation.Z),
                     P("Lcl Scaling", "Lcl Scaling", "", "A", 100.0, 100.0, 100.0),
+                    P("DefaultAttributeIndex", "int", "Integer", "", 0),
+                    P("InheritType", "enum", "", "", 1),
+                ]),
+                new("MultiLayer", 0),
+                new("MultiTake", 0),
+                new("Shading", true),
+                new("Culling", "CullingOff"),
+            ]);
+        }
+
+        // Lights: spot light objects; the MeshParams give each its settings by its name.
+        for (var i = 0; i < mesh.Lights.Count; i++)
+        {
+            var light = mesh.Lights[i];
+            var name = LightName(mesh, i);
+            var (rx, ry, rz) = LightRotation(light.Direction, light.Up);
+            yield return new Node("NodeAttribute", LightAttributeId(i), Name(name, "NodeAttribute"), "Light", Children:
+            [
+                new("Properties70", Children:
+                [
+                    P("LightType", "enum", "", "", 2),
+                    P("CastLight", "bool", "", "", 1),
+                    P("Color", "Color", "", "A", 1.0, 1.0, 1.0),
+                    P("Intensity", "Number", "", "A", 100.0),
+                    P("DecayType", "enum", "", "", 2),
+                    P("InnerAngle", "Number", "", "A", light.Kind.InnerAngle),
+                    P("OuterAngle", "Number", "", "A", light.Kind.OuterAngle),
+                ]),
+                new("TypeFlags", "Light"),
+                new("GeometryVersion", 124),
+            ]);
+            yield return new Node("Model", LightModelId(i), Name(name, "Model"), "Light", Children:
+            [
+                new("Version", 232),
+                new("Properties70", Children:
+                [
+                    P("Lcl Translation", "Lcl Translation", "", "A", light.Position.X * 100.0, light.Position.Y * 100.0, light.Position.Z * 100.0),
+                    P("Lcl Rotation", "Lcl Rotation", "", "A", rx, ry, rz),
+                    // Not the meshes' 100: the importer keeps an object's size in the light's placement.
+                    P("Lcl Scaling", "Lcl Scaling", "", "A", 1.0, 1.0, 1.0),
                     P("DefaultAttributeIndex", "int", "Integer", "", 0),
                     P("InheritType", "enum", "", "", 1),
                 ]),
@@ -270,6 +339,11 @@ public static class FbxBinaryWriter
         {
             yield return new Node("C", "OO", SocketModelId(i), 0L);
             yield return new Node("C", "OO", SocketAttributeId(i), SocketModelId(i));
+        }
+        for (var i = 0; i < mesh.Lights.Count; i++)
+        {
+            yield return new Node("C", "OO", LightModelId(i), 0L);
+            yield return new Node("C", "OO", LightAttributeId(i), LightModelId(i));
         }
     }
 

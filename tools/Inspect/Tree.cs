@@ -51,5 +51,7 @@ static class Tree
 
     static bool IsLeaf(object v) => v is string || v.GetType().IsPrimitive || v.GetType().IsEnum || v is decimal
         || v.GetType().Namespace == "GBX.NET" && v.GetType().IsValueType || v is GBX.NET.Components.GbxRefTableFile;
-    static string Short(object? v) { var s = v?.ToString() ?? "null"; return s.Length > 120 ? s[..120] + "…" : s; }
+    static string Short(object? v) { var s = v?.ToString() ?? "null"; return s.Length > Width ? s[..Width] + "…" : s; }
+    /// <summary>How much of a value is printed; TREE_WIDTH sets it (a matrix needs about 200).</summary>
+    static readonly int Width = int.TryParse(Environment.GetEnvironmentVariable("TREE_WIDTH"), out var w) ? w : 120;
 }

@@ -22,6 +22,16 @@ public enum Surface
     SuperMagnet,
     /// <summary>The game's wooden road (its snow car's: the SnowRoad blocks' planks), with wood physics.</summary>
     RoadWood,
+    /// <summary>
+    /// The game's tarmac (a surface of its 2027 update: like the tech road, with weaker brakes and steering, and slow
+    /// to pick up speed for a second after braking).
+    /// </summary>
+    Tarmac,
+    /// <summary>
+    /// The game's penalty grass (the slow grass of its stadium floor and hills). <see cref="Grass"/> is the synthetic
+    /// grass of its grass platforms, which drives much faster.
+    /// </summary>
+    PenaltyGrass,
 }
 
 /// <summary>What the road borders (curbs) are made of.</summary>
@@ -44,6 +54,8 @@ public enum BorderStyle
     Castle,
     /// <summary>The flat trim strip along the game's open and rally roads: level with the road, nothing to hit.</summary>
     Trim,
+    /// <summary>The wooden strip along the game's snow road (its SnowRoad blocks): 1 m wide, level with the road, wood to drive on.</summary>
+    Wood,
 }
 
 /// <summary>What the road slab's underside and plain side walls are made of (its physics too, driven on upside down).</summary>
@@ -170,7 +182,7 @@ public sealed class TrackPoint
     public BorderStyle BorderStyle { get; set; }
 
     /// <summary>The height a border style has in the game, in meters (the plain box: as the road curbs).</summary>
-    public static double NaturalBorderHeight(BorderStyle style) => style switch { BorderStyle.Castle => 0.75, BorderStyle.Trim => 0, _ => DefaultBorderHeight };
+    public static double NaturalBorderHeight(BorderStyle style) => style switch { BorderStyle.Castle => 0.75, BorderStyle.Trim or BorderStyle.Wood => 0, _ => DefaultBorderHeight };
 
     /// <summary>Race gate at this point (start, checkpoint, finish).</summary>
     public Waypoint Waypoint { get; set; }

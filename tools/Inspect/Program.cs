@@ -15,6 +15,7 @@ if (args[0] == "--free") { FreeBlocks.Run(args.Skip(1).SelectMany(a => Directory
 if (args[0] == "--pillars") { Pillars.Run(args.Skip(1).SelectMany(a => Directory.Exists(a) ? Directory.EnumerateFiles(a, "*.Map.Gbx", SearchOption.AllDirectories) : [a])); return; }
 if (args[0] == "--pillar-patterns") { PillarPatterns.Run(args.Skip(1).SelectMany(a => Directory.Exists(a) ? Directory.EnumerateFiles(a, "*.Map.Gbx", SearchOption.AllDirectories) : [a])); return; }
 if (args[0] == "--tree") { Tree.Run(args[1], args.Length > 2 ? int.Parse(args[2]) : 6); return; }
+if (args[0] == "--lights") { ItemLights.Run(args[1]); return; }
 if (args[0] == "--refs") { Refs.Run(args[1]); return; }
 if (args[0] == "--pivot") { foreach (var f in args.Skip(1)) Pivot.Run(f); return; }
 if (args[0] == "--item") { ItemShape.Run(args[1]); return; }

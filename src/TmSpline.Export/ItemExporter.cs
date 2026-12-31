@@ -1,4 +1,5 @@
 using System.Security;
+using System.Numerics;
 using System.Text;
 using TmSpline.Core.Geometry;
 using TmSpline.Core.Model;
@@ -107,7 +108,7 @@ public static class ItemExporter
 
     private static void UseGameMaterials(string itemPath, IEnumerable<TmMaterial> materials, Action<string>? log)
     {
-        var paths = materials.Where(m => m.GamePath is not null).ToDictionary(m => m.Name, m => m.GamePath!);
+        var paths = materials.Where(m => m.GamePath is not null).ToDictionary(m => m.Name, m => m);
         if (paths.Count == 0) return;
         var gbx = GBX.NET.Gbx.Parse<GBX.NET.Engines.GameData.CGameItemModel>(itemPath);
         var mesh = (gbx.Node.EntityModel as GBX.NET.Engines.GameData.CGameCommonItemEntityModel)?.StaticObject?.Mesh
@@ -115,9 +116,11 @@ public static class ItemExporter
         var changed = 0;
         foreach (var material in mesh.CustomMaterials ?? [])
         {
-            if (material.MaterialUserInst is not { } inst || inst.MaterialName is null || !paths.TryGetValue(inst.MaterialName, out var path)) continue;
+            if (material.MaterialUserInst is not { } inst || inst.MaterialName is null || !paths.TryGetValue(inst.MaterialName, out var game)) continue;
             inst.IsUsingGameMaterial = true;
-            inst.Link = path;
+            inst.Link = game.GamePath!;
+            // A surface the importer cannot name (TmMaterial.GameSurface): by its number.
+            if (game.GameSurface is { } number) inst.SurfacePhysicId = (GBX.NET.Engines.Plug.CPlugSurface.MaterialId)number;
             changed++;
         }
         if (changed == 0) return;
@@ -184,7 +187,11 @@ public static class ItemExporter
             || mesh.TriggerGameplay is not null || mesh.Triangles.Count < 2)
             return null;
         var mid = mesh.Triangles.Count / 2;
-        return [Part(mesh, mesh.Triangles.Take(mid), "_a"), Part(mesh, mesh.Triangles.Skip(mid), "_b")];
+        MeshChunk[] halves = [Part(mesh, mesh.Triangles.Take(mid), "_a"), Part(mesh, mesh.Triangles.Skip(mid), "_b")];
+        // Each light goes with the half that it is nearest to.
+        foreach (var light in mesh.Lights)
+            halves.MinBy(h => h.Positions.Min(p => Vector3.DistanceSquared(p, light.Position)))!.Lights.Add(light);
+        return halves;
     }
 
     private static MeshChunk Part(MeshChunk mesh, IEnumerable<Triangle> triangles, string suffix)
@@ -259,6 +266,18 @@ public static class ItemExporter
             sb.AppendLine($"    <Material Name=\"{Esc(m.Name)}\" Link=\"{Esc(m.Link)}\"{color}{physics}{gameplay} />");
         }
         sb.AppendLine("  </Materials>");
+        if (mesh.Lights.Count > 0)
+        {
+            static string N(double v) => v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            sb.AppendLine("  <Lights>");
+            for (var i = 0; i < mesh.Lights.Count; i++)
+            {
+                var k = mesh.Lights[i].Kind;
+                sb.AppendLine($"    <Light Name=\"{Esc(FbxBinaryWriter.LightName(mesh, i))}\" Type=\"Spot\" sRGB=\"{Esc(k.Color)}\" Intensity=\"{N(k.Intensity)}\" Distance=\"{N(k.Distance)}\""
+                    + $" SpotInnerAngle=\"{N(k.InnerAngle)}\" SpotOuterAngle=\"{N(k.OuterAngle)}\" NightOnly=\"{(k.NightOnly ? "true" : "false")}\" />");
+            }
+            sb.AppendLine("  </Lights>");
+        }
         sb.AppendLine("</MeshParams>");
         return sb.ToString();
     }

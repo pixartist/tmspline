@@ -127,10 +127,18 @@ Controls:
 - Border height is also set per point (0.2–8 m) and blends between points. Borders are switched on and off per point
   and blend from point to point too: a single point without borders fades them out towards it and back in after it.
 - Borders have a shape, picked per point: None, Simple (a plain box), Trackmania road (the curb of the game's road
-  blocks: its lip over the road's edge, the white bar under it, lamps and brackets), Castle kerb (the rally castle road's stone kerb) or Flat trim (the strip
-  along the game's open roads, level with the road). A segment has its start point's shape (its end point's where only
+  blocks: its lip over the road's edge, the white bar under it, brackets, and lamps that light the road's edge at night), Castle kerb (the rally castle road's stone kerb), Flat trim (the strip
+  along the game's open roads, level with the road) or Wooden strip (the 1 m of wood along the game's snow road, level
+  with the road and wood to drive on). A segment has its start point's shape (its end point's where only
   that one has borders); where the shape changes at a point, one curb ends and the next begins.
 - Click the road to select a segment; Ctrl+click the ground to extend the track.
+- Each segment has a surface: the game's road surfaces (tech, dirt, bump, ice, wood, tarmac), its platform surfaces,
+  the slow off-road ones (penalty grass, sand, snow; they look like the game's hills) and the magnets. Tarmac drives
+  as the game's tarmac and looks like the tech road, until the game brings a tarmac material of its own.
+- The game's road textures have an edge part (the tech road's green band and white line, the bump road's red one):
+  it keeps its width of 3.2 m on a road of any width, and only the texture's middle is stretched over the rest. On a
+  road narrower than 12.8 m the two edges shrink with it, to a quarter of the road each. At the game's own road width
+  (25.61 m, the default) the texture lies exactly as on the game's blocks.
 - Segment borders: None, Rubber (native) or Plastic (grindable without losing speed, bouncy; shiny yellow).
 - Segments can carry a gameplay effect on Road and Platform surfaces: Turbo (yellow/red), Reactor boost (normal/red),
   Slow motion, No steering, No brakes, No engine, Cruise, Fragile, No grip, Force acceleration, Reset, Bumper (normal/strong),

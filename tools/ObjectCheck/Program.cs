@@ -8,6 +8,7 @@ if (args[0] == "--catalogue") { Items.Catalogue(); return; }
 if (args[0] == "--items") { Environment.ExitCode = args.Skip(1).Sum(Items.Run); return; }
 if (args[0] == "--hash") { foreach (var path in args.Skip(1)) Hash.Run(path); return; }
 if (args[0] == "--section") { Section.Run(args.Skip(1).ToArray()); return; }
+if (args[0] == "--lights") { Lights.Run(args[1], args.Length > 2 ? int.Parse(args[2]) : 0); return; }
 if (args[0] == "--faces") { Faces.Run(args[1], args.Length > 2 ? int.Parse(args[2]) : 0); return; }
 if (args[0] == "--sizes") { Sizes.Run(args[1], Enum.Parse<MeshQuality>(args[2], true)); return; }
 var track = TrackJson.Parse(File.ReadAllText(args[0]));

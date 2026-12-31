@@ -9,8 +9,12 @@
 /// (IsUsingGameMaterial, Link = the full path below GameData): only then does the game take the collision physics from
 /// the material's PhysicsId instead of the linked material's own (see <see cref="Surfaces.Road(Surface)"/>, magnets).
 /// </param>
+/// <param name="GameSurface">
+/// A surface the importer has no name for, by its number in the game's list of surfaces: set on the compiled item's
+/// material after the import (only with a <paramref name="GamePath"/>, as for PhysicsId).
+/// </param>
 public sealed record TmMaterial(string Name, string Link, string? PhysicsId = null, string? Color = null, string? GameplayId = null,
-    string? GamePath = null);
+    string? GamePath = null, int? GameSurface = null);
 
 public static class Surfaces
 {
@@ -25,6 +29,12 @@ public static class Surfaces
     public static readonly TmMaterial CastleBorder = new("BorderCastle", "TrackBorders", GamePath: @"Stadium\Media\Material\ThemeRallyCastleBorders");
     /// <summary>The trim strip along the game's open roads.</summary>
     public static readonly TmMaterial TrimBorder = new("BorderTrim", "OpenTechBorders");
+    /// <summary>
+    /// The wooden strip along the game's snow road (the SnowRoad blocks' ThemeSnowRoadBorder, wood to drive on). Not in
+    /// the importer's material library: imported as the track borders and then made the game's own material, as the
+    /// castle kerb.
+    /// </summary>
+    public static readonly TmMaterial WoodBorder = new("BorderWood", "TrackBorders", "Wood", GamePath: @"Stadium\Media\Material\ThemeSnowRoadBorder");
 
     /// <summary>The lamps under the lip of the game's road curb: the lit panel, its housing, and the brackets of the curb's bar.</summary>
     public static readonly TmMaterial CurbLamp = new("CurbLamp", "LightSpot");
@@ -38,6 +48,7 @@ public static class Surfaces
     {
         BorderStyle.Castle => CastleBorder,
         BorderStyle.Trim => TrimBorder,
+        BorderStyle.Wood => WoodBorder,
         _ => Border,
     };
     /// <summary>Underside and plain side walls: near-black matte concrete, like the native roads.</summary>
@@ -211,6 +222,9 @@ public static class Surfaces
     /// </summary>
     public static readonly TmMaterial RoadWoodLine = new("RoadWoodLine", "DecalMarksItems");
 
+    /// <summary>Tarmac's number in the game's list of surfaces (EPlugSurfaceMaterialId).</summary>
+    public const int TarmacSurface = 79;
+
     public static TmMaterial Road(Surface surface) => surface switch
     {
         Surface.RoadTech => new("RoadTech", "RoadTech"),
@@ -228,9 +242,17 @@ public static class Surfaces
         // texture layers; as rough wood, which has only a lightmap layer, it drew nothing), with wood physics, and made the
         // game's material afterwards (GamePath, as the magnets and the cliffs' rock).
         Surface.RoadWood => new("RoadWood", "RoadTech", "Wood", GamePath: @"Stadium\Media\Material\ThemeSnowRoad"),
-        Surface.Snow => new("Snow", "CustomSnow"),
-        Surface.Sand => new("Sand", "CustomSand"),
+        // The game's penalty surfaces: its Penalty material and that under the dirt and ice modifiers are the hill
+        // materials (the same shader and textures, read from the game's files), which the importer knows: snow on
+        // the ice hills (physics Snow), sand on the dirt hills (Sand), slow grass on the grass hills (Grass).
+        Surface.Snow => new("Snow", "PlatformIce_DecoHill"),
+        Surface.Sand => new("Sand", "PlatformDirt_DecoHill"),
+        Surface.PenaltyGrass => new("PenaltyGrass", "DecoHill"),
         Surface.Grass => new("Grass", "CustomGrass"),
+        // Tarmac: number 79 in the game's list of surfaces (read from the table in Trackmania.exe of 2026-12-16; the
+        // importer of 2022 calls that slot Free3 and has no name for it), set on the item after the import. The game
+        // has no tarmac blocks or material yet (its Road Vista kit comes on 2027-01-01): the tech road's look until then.
+        Surface.Tarmac => new("Tarmac", "RoadTech", GamePath: @"Stadium\Media\Material\RoadTech", GameSurface: TarmacSurface),
         // Magnets: the Structure material (picked by the user from TMSpline_MagnetLooks, 2026-11-02) with the magnet physics,
         // made a game material after the import (GamePath). Tested in game
         // 2026-11-02 (TMSpline_MagnetPhysProbe): the importer's PhysicsId alone does not stick (the game takes the linked

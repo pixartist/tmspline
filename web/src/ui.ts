@@ -889,7 +889,7 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
       setBorderChoice(tr.points[s.index], v as BorderChoice);
       syncSegments(tr);
     }, true), false, BORDER_LABELS);
-    if (p().borders && borderChoice(p()) !== "Trim")
+    if (p().borders && borderChoice(p()) !== "Trim" && borderChoice(p()) !== "Wood")
       rangeField(root, "Border m", 0.2, 8, 0.1, () => p().borderHeight,
         (v) => editor.edit((tr) => (tr.points[s.index].borderHeight = v), false, `borderHeight:${s.index}`));
     hint(root, BORDER_HINTS[borderChoice(p())]);
@@ -1375,7 +1375,7 @@ function numberField(root: HTMLElement, label: string, get: () => number, set: (
 }
 
 /** Slider plus number field. The number field may accept a wider range (`inputLimit`) than the slider shows. */
-const BORDER_LABELS: Record<BorderChoice, string> = { None: "None", Simple: "Simple", Road: "Trackmania road", Castle: "Castle kerb", Trim: "Flat trim" };
+const BORDER_LABELS: Record<BorderChoice, string> = { None: "None", Simple: "Simple", Road: "Trackmania road", Castle: "Castle kerb", Trim: "Flat trim", Wood: "Wooden strip" };
 const BORDER_HINTS: Record<BorderChoice, string> = {
   None: "No borders here: they fade out from the previous point to this one and back in towards the next.",
   Simple: "A plain box on the road's edge: the lightest border.",
@@ -1383,6 +1383,7 @@ const BORDER_HINTS: Record<BorderChoice, string> = {
     + "a lamp every 16 m and a bracket every 8 m. It takes the same room as the simple border, but about twice the triangles on a flat road.",
   Castle: "The stone kerb of the game's rally castle road: low, its top sloping away from the road.",
   Trim: "The flat strip along the game's open roads: 2 m wide and level with the road, so nothing holds the car on it.",
+  Wood: "The wooden strip along the game's snow road: 1 m wide and level with the road, wood to drive on. It goes with the RoadWood surface.",
 };
 
 function rangeField(root: HTMLElement, label: string, min: number, max: number, step: number, get: () => number, set: (v: number) => void,
