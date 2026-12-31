@@ -1615,8 +1615,10 @@ export class Editor {
   private terrainMesh: THREE.Group | null = null;
   private terrainMaterials: THREE.Material[] = [];
   /** The server's name for the land shown (dabs can be built into it there), with the roads it was built for; or null. */
-  private terrainKey: { key: string; tracks: string; local: boolean } | null = null;
+  private terrainKey: { key: string; roads: string; local: boolean } | null = null;
   private terrainShown: TerrainGrid | undefined;
+  /** What the land shown (or being built) was built from (landSource); null: nothing, or no longer known. */
+  private terrainSource: string | null = null;
   private terrainBuild = 0;
   /** A terrain build is running; another was asked for meanwhile (it starts when this one ends). */
   private terrainRunning = false;
@@ -1644,11 +1646,13 @@ export class Editor {
   private syncTerrain(force = false): void {
     const grid = this.map.terrain;
     if (grid === this.terrainShown && !force) return;
+    // Another grid with the same content, and the same roads (an undo of something the land does not read): it stands.
+    if (!force && grid && this.terrainSource !== null && this.terrainSource === this.landSource()) { this.terrainShown = grid; return; }
     this.terrainShown = grid;
     const build = ++this.terrainBuild;
     this.terrainTriangles = null;
     this.onTerrainSize();
-    if (!grid) { this.setTerrainMesh(null); this.setQuickTerrain(false); this.setBusy("terrain", null); return; }
+    if (!grid) { this.terrainSource = null; this.setTerrainMesh(null); this.setQuickTerrain(false); this.setBusy("terrain", null); return; }
     this.setBusy("terrain", "Meshing the terrain…");
     // (One build at a time per tab: while one runs, the next waits and starts when it ends, with the map as it is then;
     // changes in between make one build. Two at once on the server each took twice as long, and the older one's land
@@ -1662,7 +1666,8 @@ export class Editor {
       this.terrainRunning = false;
       if (this.terrainAgain) { this.terrainAgain = false; this.syncTerrain(true); }
     };
-    const tracks = JSON.stringify(this.map.tracks);
+    const roads = this.landSource(false);
+    this.terrainSource = this.landSource();
     void buildTerrain(this.map).then(({ chunks, key, local }) => {
       done();
       if (build !== this.terrainBuild) return;
@@ -1685,7 +1690,7 @@ export class Editor {
       this.setTerrainMesh(group, materials);
       this.updateSeamDebug();
       this.updateVolumes();
-      this.terrainKey = key ? { key, tracks, local } : null;
+      this.terrainKey = key ? { key, roads, local } : null;
       this.terrainTriangles = new Map(chunks.map((c) => [`${c.x},${c.z}`, c.mesh.indices.length / 3]));
       this.onTerrainSize();
       // All of it as one mesh, for the trees.
@@ -1701,8 +1706,22 @@ export class Editor {
       this.settleTrees({ positions, indices });
     }).catch((err) => {
       done();
-      if (build === this.terrainBuild) this.setBusy("terrain", null);
+      if (build === this.terrainBuild) { this.setBusy("terrain", null); this.terrainSource = null; }
       console.error("Terrain preview failed", err);
+    });
+  }
+
+  /**
+   * The map as the land reads it, as text: all of it but what the land does not go by (the items on the roads and on
+   * the map, the map's name and laps, the scenery panel's settings). Whatever is not listed here counts, so a new field
+   * builds the land again until it is left out here. `grid` false: without the land's own grid (the roads and blocks).
+   */
+  private landSource(grid = true): string {
+    const { name: _name, laps: _laps, items: _items, sceneryOptions: _options, tracks, terrain, ...rest } = this.map;
+    return JSON.stringify({
+      ...rest,
+      tracks: tracks.map((t) => ({ ...t, objects: t.objects.filter((o) => o.kind !== "Item") })),
+      terrain: grid ? terrain : undefined,
     });
   }
 
@@ -1951,7 +1970,9 @@ export class Editor {
     // The solid's brushes build each dab into the land shown, when the server has it as it is here (the same roads).
     // The land comes out right only built whole (the roads cut out of it exactly): the chunks built on their own are a
     // quick preview while painting, and the whole is built again when the stroke ends.
-    this.liveDabs = this.sculpting && !!this.terrainKey && this.terrainKey.tracks === JSON.stringify(this.map.tracks);
+    this.liveDabs = this.sculpting && !!this.terrainKey && this.terrainKey.roads === this.landSource(false);
+    // From here the land shown is ahead of what it was built from (the stroke's end builds it again, or says what it is).
+    this.terrainSource = null;
     this.dab(at);
   }
 
@@ -1983,7 +2004,7 @@ export class Editor {
     this.items.sync(this.map.items);
     this.onChange();
     // The solid's dabs are in the land shown already (or on their way); else (or only previewed) the whole is built again.
-    if (this.sculpting && this.liveDabs && this.terrainKey?.local) this.terrainShown = this.map.terrain;
+    if (this.sculpting && this.liveDabs && this.terrainKey?.local) { this.terrainShown = this.map.terrain; this.terrainSource = this.landSource(); }
     else this.syncTerrain(true);
   }
 
@@ -4088,8 +4109,8 @@ export class Editor {
     } finally {
       this.rebuildRunning = false;
     }
-    // The terrain's strips follow the roads' edges.
-    if (this.map.terrain && this.queuedQuality === 1) this.syncTerrain(true);
+    // The land follows the roads' edges: built again when something it reads has changed (not for an item on the road).
+    if (this.map.terrain && this.queuedQuality === 1 && this.terrainSource !== this.landSource()) this.syncTerrain(true);
   }
 
   private setRoad(track: Track, mesh: PreviewMesh, banks: number[], quality: PreviewQuality): void {
