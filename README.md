@@ -139,6 +139,9 @@ Controls:
   it keeps its width of 3.2 m on a road of any width, and only the texture's middle is stretched over the rest. On a
   road narrower than 12.8 m the two edges shrink with it, to a quarter of the road each. At the game's own road width
   (25.61 m, the default) the texture lies exactly as on the game's blocks.
+- A segment's bumps (waves, noise, ridges; a height of up to 20 m up or down) and placed bumps move the whole road:
+  its borders with their lamps, its sides and underside, signs and items on it, and the land beside it follow the
+  bumpy edge. The road stays flat around the gates, and a pattern fades out towards its segment's ends.
 - Segment borders: None, Rubber (native) or Plastic (grindable without losing speed, bouncy; shiny yellow).
 - Segments can carry a gameplay effect on Road and Platform surfaces: Turbo (yellow/red), Reactor boost (normal/red),
   Slow motion, No steering, No brakes, No engine, Cruise, Fragile, No grip, Force acceleration, Reset, Bumper (normal/strong),

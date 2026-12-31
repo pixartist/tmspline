@@ -950,7 +950,8 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
         Noise: "Uneven ground: smooth random bumps of about this size. ",
         Ridges: "Ridges along the road, one every spacing across it (rumble lanes). ",
       }[seg().bumps as Exclude<BumpPattern, "None">]
-        + "Real geometry the car feels; it fades in and out at the segment's ends and towards the edges. Detail is how "
+        + "Real geometry the car feels; the whole road goes with it (its borders, its underside, the land beside it), "
+        + "and it fades in and out at the segment's ends. Detail is how "
         + "finely the surface is cut: about half the spacing looks smooth; smaller costs more triangles (see the export "
         + "size estimate).");
     }
@@ -1328,7 +1329,7 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
         + "the ring is 32 m across with an opening of 26 m, and \"Road at\" sets how high in it the road runs (16 m is its "
         + "middle, where a road 26 m wide just fits). The game has none for No grip, Force acceleration and the bumpers.",
       Bump: "Drag the marker to move the bump. A smooth hump in the driving surface (negative height: a dip), real "
-        + "geometry the car drives over; it flattens out towards the road's edges. The surface is cut finer around it "
+        + "geometry the car drives over; where it reaches the road's edge, the border and the land go with it. The surface is cut finer around it "
         + "(see the segment's bump detail).",
     }[obj.kind]);
   } else {

@@ -87,6 +87,8 @@ internal sealed class ConformingTerrain
     private const int DeckFlat = 9, DeckCurled = 25, VaultFlat = 12, VaultCurled = 24;
     /// <summary>More points of the outline on each side of a road with borders: the land's contact on the curb and two points in the curb, before the driving surface's edge.</summary>
     private const int CurbPoints = 3;
+    /// <summary>A bumpy road: how many places to each side of a deck point are looked at for the road's lowest (see AddRoads).</summary>
+    private const int BumpLook = 4;
     /// <summary>How far apart a road's two contacts must be for the outline to go through its curbs at all (m); wholly so from twice that.</summary>
     private const double CurbGap = 3;
     /// <summary>A road curled up until its two edges are this close has one edge there, the line between them (a closed pipe, a closed tube): the land cannot pass between them.</summary>
@@ -318,9 +320,19 @@ internal sealed class ConformingTerrain
                 var normals = new Vec3d[deck];
                 void Surface(int d, double part)
                 {
-                    var q = RoadMeshBuilder.SurfaceSample(r, (part - 0.5) * r.Width);
+                    var s = (part - 0.5) * r.Width;
+                    var q = RoadMeshBuilder.SurfaceSample(r, s);
                     real[d] = r.Position + World(q.X, q.Y);
                     normals[d] = World(q.NX, q.NY);
+                    // A bumpy road (Ring.BumpAt): the few points taken here are joined by straight lines, and the road
+                    // between two of them may lie under their line, with land on it then. So each point is as low as
+                    // the road gets half way to its neighbours (a line under the surface: the land under a road is
+                    // hidden by it). Not the edges: the land meets the road there, at its contacts.
+                    if (r.Bumps is null || part <= 0 || part >= 1) return;
+                    var (reach, here, lowest) = (0.5 * r.Width / (across - 1), r.BumpAt(s), double.MaxValue);
+                    for (var i = -BumpLook; i <= BumpLook; i++)
+                        lowest = Math.Min(lowest, r.BumpAt(Math.Clamp(s + reach * i / BumpLook, -0.5 * r.Width, 0.5 * r.Width)));
+                    real[d] -= normals[d] * (here - lowest);
                 }
                 for (var d = 0; d < across; d++) Surface(curb + d, d / (double)(across - 1));
                 for (var side = 0; side < 2 && curb > 0; side++)

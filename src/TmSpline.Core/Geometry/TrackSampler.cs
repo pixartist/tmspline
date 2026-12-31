@@ -40,6 +40,16 @@ public sealed class Ring
     public bool IsVertex;
     /// <summary>Arc-length fraction of this ring within its segment (0..1).</summary>
     public double SegmentU;
+    /// <summary>The track's bumps (null: none): they move the road's whole cross-section here, see <see cref="BumpAt"/>.</summary>
+    public RoadBumps? Bumps;
+
+    /// <summary>
+    /// How far the road stands out of its plain shape here (meters along the driving surface's normal) at
+    /// <paramref name="across"/> meters from its center along the surface. The whole body goes with it: the driving
+    /// surface, the underside, and at the edges the curbs and sides, so whatever is built on the ring's cross-section
+    /// (land, signs, gates, items) follows.
+    /// </summary>
+    public double BumpAt(double across) => Bumps?.At(Segment, Distance, across, Width / 2) ?? 0;
 
     public Ring Clone() => (Ring)MemberwiseClone();
 }
@@ -90,7 +100,8 @@ public static class TrackSampler
         var ramps = track.PointBorders ? new List<BorderRun>() : BorderRuns(track, starts, settings);
         cuts.AddRange(ramps.SelectMany(r => r.RingDistances(starts[^1], track.Closed)));
         // Bump objects: cross-sections over their length, a few per bump (segment patterns raise the ring count instead).
-        foreach (var (from, to, detail) in new RoadBumps(track, starts).ObjectSpans())
+        var bumps = new RoadBumps(track, starts);
+        foreach (var (from, to, detail) in bumps.ObjectSpans())
             for (var d = from; d <= to + 1e-6; d += detail)
                 if (d > 0 && d < starts[^1]) cuts.Add(d);
 
@@ -121,6 +132,10 @@ public static class TrackSampler
             ring.BorderScale = track.PointBorders
                 ? PointBorderScale(track, ring.Segment, ring.SegmentU)
                 : ramps.Select(r => r.ScaleAt(ring.Distance, starts[^1], track.Closed)).DefaultIfEmpty(1).Min();
+        // (Last: the rings' frames and edge anchoring above go by the plain shape.)
+        if (bumps.Any)
+            foreach (var ring in rings)
+                ring.Bumps = bumps;
         return rings;
     }
 

@@ -605,17 +605,31 @@ public static class RoadMeshBuilder
     /// Frame the curb on the side of surface coordinate s (the road's edge) is built in, in ring-local (right, up)
     /// coordinates: the road's edge, the direction of growing s (outward = times the side) and the curb's up. On the bent
     /// surface's edge, turned towards upright in the ring's frame by <see cref="Ring.EdgeAnchor"/> (fully: upright, and
-    /// as the edge itself stays put then, so does the curb).
+    /// as the edge itself stays put then, so does the curb). The edge is where the road's bumps put it
+    /// (<see cref="Bumped"/>): the curb, the road's side and whatever stands on them go with the driving surface.
     /// </summary>
     private static ((double X, double Y) E, (double X, double Y) T, (double X, double Y) N) CurbFrame(Ring ring, SurfaceArc arc, double s)
     {
-        var (e, t, n) = (arc.Point(s), arc.Tangent(s), arc.Normal(s));
+        var (e, t, n) = (Bumped(ring, arc, s), arc.Tangent(s), arc.Normal(s));
         var k = Math.Clamp(ring.EdgeAnchor, 0, 1);
         if (k <= 0) return (e, t, n);
         var side = s < 0 ? -1 : 1;
         // The surface's bend angle at its end (see SurfaceArc.Tangent), turned back towards upright.
         var angle = Math.Atan2(t.Y * side, t.X) * (1 - k);
         return (e, (Math.Cos(angle), side * Math.Sin(angle)), (-side * Math.Sin(angle), Math.Cos(angle)));
+    }
+
+    /// <summary>
+    /// The point of <paramref name="arc"/> (the driving surface, or a line that runs with it: the underside) at surface
+    /// coordinate s, moved by the road's bumps there (<see cref="Ring.BumpAt"/>): along the driving surface's own normal,
+    /// so the road's body keeps its shape and thickness.
+    /// </summary>
+    private static (double X, double Y) Bumped(Ring ring, SurfaceArc arc, double s)
+    {
+        var (p, bump) = (arc.Point(s), ring.BumpAt(s));
+        if (bump == 0) return p;
+        var n = arc.Normal(s);
+        return (p.X + n.X * bump, p.Y + n.Y * bump);
     }
 
     /// <summary>
@@ -636,7 +650,7 @@ public static class RoadMeshBuilder
     private static ((double X, double Y) Inner, (double X, double Y) Outer) CurbBottom(Ring ring, SurfaceArc arc, double s, int side,
         double thickness, double h)
     {
-        var (e, n0) = (arc.Point(s), arc.Normal(s));
+        var (e, n0) = (Bumped(ring, arc, s), arc.Normal(s));
         var inner = (X: e.X - n0.X * h, Y: e.Y - n0.Y * h);
         var (c, t, n) = CurbFrame(ring, arc, s);
         // The inner corner in the curb's frame (outward, from the edge); the outer corner at least as far out, always the
@@ -689,7 +703,7 @@ public static class RoadMeshBuilder
         }
         else
         {
-            var (e, n) = (arc.Point(edge), arc.Normal(edge));
+            var (e, n) = (Bumped(ring, arc, edge), arc.Normal(edge));
             foot = (e.X - n.X * s.Thickness, e.Y - n.Y * s.Thickness);
         }
         return ring.Position + ring.Right * foot.X + ring.Up * foot.Y;
@@ -1058,8 +1072,8 @@ public static class RoadMeshBuilder
         for (var c = 0; c <= topColumns && !curbsOnly; c++)
         {
             var across = top.At((double)c / topColumns);
-            points.Add(top.Point(across));
-            points.Add(bottom.Point(across));
+            points.Add(Bumped(ring, top, across));
+            points.Add(Bumped(ring, bottom, across));
             if (c > 0)
             {
                 var i = points.Count - 4;
@@ -1199,12 +1213,13 @@ public static class RoadMeshBuilder
     /// <summary>
     /// A point on the driving surface at surface coordinate s (meters across from the center, positive = right), in
     /// ring-local (right, up) coordinates, with the surface normal and tangent (direction of increasing s) there,
-    /// and the curvature (1/m, positive = concave) of the bend at that point.
+    /// and the curvature (1/m, positive = concave) of the bend at that point. The point is on the surface as its bumps
+    /// leave it (<see cref="Ring.BumpAt"/>); normal, tangent and curvature are the plain shape's.
     /// </summary>
     public static (double X, double Y, double NX, double NY, double TX, double TY, double Curvature) SurfaceSample(Ring ring, double s)
     {
         var arc = SurfaceArc.For(ring, 0, 0, 0, 1, new RoadMeshSettings());
-        var (x, y) = arc.Point(s);
+        var (x, y) = Bumped(ring, arc, s);
         var (nx, ny) = arc.Normal(s);
         var (tx, ty) = arc.Tangent(s);
         return (x, y, nx, ny, tx, ty, arc.K);
@@ -1475,11 +1490,13 @@ public static class RoadMeshBuilder
             (nx, ny) = (nx * arc.NormalSign, ny * arc.NormalSign);
             across = sAt;
             len = Math.Abs(arc.S1 - arc.S0);
-            // Bumps lift the driving surface (and the boost decal on it) along its normal; the normal tilts with their
-            // slope (finite differences along and across).
-            if (bumps is not null && edge.Key is "top" or "decal" or "mark_r" or "mark_l")
+            // Bumps move the driving surface (and what lies on it: the boost decal, the wooden road's lines) along its
+            // normal, and the underside with it (the slab keeps its thickness); the normal tilts with their slope
+            // (finite differences along and across).
+            if (bumps is not null && (edge.Key is "top" or "decal" or "mark_r" or "mark_l" || edge.Key.StartsWith("bottom", StringComparison.Ordinal)))
             {
-                var half = Math.Max(Math.Abs(arc.S0), Math.Abs(arc.S1));
+                // (The whole road's half width, also for a strip of it: the bumps are the road's, see Ring.BumpAt.)
+                var half = ring.Width * 0.5;
                 double D(double d, double a) => bumps.At(segment, d, a, half);
                 var lift = D(ring.Distance, sAt);
                 if (lift != 0 || D(ring.Distance + BumpStep, sAt) != 0 || D(ring.Distance, sAt + BumpStep) != 0)
@@ -1487,10 +1504,12 @@ public static class RoadMeshBuilder
                     var slopeAcross = (D(ring.Distance, sAt + BumpStep) - D(ring.Distance, sAt - BumpStep)) / (2 * BumpStep);
                     var slopeAlong = (D(ring.Distance + BumpStep, sAt) - D(ring.Distance - BumpStep, sAt)) / (2 * BumpStep);
                     var (tx, ty) = arc.Tangent(sAt);
-                    var n = ring.Right * nx + ring.Up * ny;
+                    // (The driving surface's own normal: the underside's looks the other way.)
+                    var (ux, uy) = (nx * arc.NormalSign, ny * arc.NormalSign);
+                    var n = ring.Right * ux + ring.Up * uy;
                     var acrossDir = ring.Right * tx + ring.Up * ty;
-                    bumpNormal = (n - acrossDir * slopeAcross - ring.Tangent * slopeAlong).Normalized();
-                    (x, y) = (x + nx * lift, y + ny * lift);
+                    bumpNormal = (n - acrossDir * slopeAcross - ring.Tangent * slopeAlong).Normalized() * arc.NormalSign;
+                    (x, y) = (x + ux * lift, y + uy * lift);
                 }
             }
         }
