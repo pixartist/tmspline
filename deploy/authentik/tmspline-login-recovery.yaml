@@ -1,0 +1,240 @@
+# TMSpline's own sign-in page in authentik, with "Sign up" and "Forgot password?" on it, and the password reset by
+# mail behind the second link. Import it after tmspline-signup.yaml (Flows and Stages > Flows > Import); the sign-in
+# page is used once the TMSpline provider's "Authentication flow" is set to tmspline-login.
+#
+# The password reset works only for accounts in the group "tmspline" that are not authentik administrators: for
+# every other account the flow stops, so a mailbox alone never opens a homelab or admin account.
+version: 1
+metadata:
+  name: TMSpline - sign-in page and password reset
+  labels:
+    blueprints.goauthentik.io/instantiate: "false"
+entries:
+  # ==== password reset ================================================================================================
+  - identifiers:
+      slug: tmspline-recovery
+    id: recovery
+    model: authentik_flows.flow
+    attrs:
+      name: TMSpline password reset
+      title: Reset your TMSpline password
+      designation: recovery
+      authentication: require_unauthenticated
+      denied_action: message_continue
+
+  - identifiers:
+      name: tmspline-recovery-identification
+    id: recovery-identification
+    model: authentik_stages_identification.identificationstage
+    attrs:
+      user_fields:
+        - email
+        - username
+      pretend_user_exists: true
+
+  # Stops the flow for accounts the reset is not meant for. An account that does not exist goes on: the mail stage
+  # then only pretends to send, so the page does not tell whether a name or address is known.
+  - identifiers:
+      name: tmspline-recovery-deny
+    id: recovery-deny
+    model: authentik_stages_deny.denystage
+    attrs:
+      deny_message: Resetting the password by email is not available for this account.
+  - identifiers:
+      name: tmspline-recovery-not-for-this-account
+    id: recovery-not-for
+    model: authentik_policies_expression.expressionpolicy
+    attrs:
+      expression: |
+        # True: stop (the deny stage runs). Anything unexpected stops too.
+        try:
+            plan = request.context.get("flow_plan")
+            user = plan.context.get("pending_user") if plan else None
+            if user is None:
+                return True
+            if not user.pk:
+                return False
+            return bool(user.is_superuser) or not ak_is_group_member(user, name="tmspline")
+        except Exception:
+            return True
+
+  - identifiers:
+      name: tmspline-recovery-skip-if-restored
+    id: recovery-skip-if-restored
+    model: authentik_policies_expression.expressionpolicy
+    attrs:
+      expression: |
+        return bool(request.context.get('is_restored', True))
+  # "created": made once and left alone by a later import, so the mailbox entered in the stage (host, user, password,
+  # from address) stays. As made, it uses authentik's own mail settings.
+  - identifiers:
+      name: tmspline-recovery-email
+    id: recovery-email
+    model: authentik_stages_email.emailstage
+    state: created
+    attrs:
+      use_global_settings: true
+      subject: "TMSpline: reset your password"
+      template: email/password_reset.html
+      token_expiry: minutes=30
+      activate_user_on_success: true
+      recovery_max_attempts: 5
+      recovery_cache_timeout: minutes=5
+
+  - identifiers:
+      name: tmspline-recovery-field-password
+    id: recovery-field-password
+    model: authentik_stages_prompt.prompt
+    attrs:
+      field_key: password
+      label: New password
+      type: password
+      required: true
+      placeholder: New password
+      placeholder_expression: false
+      order: 0
+  - identifiers:
+      name: tmspline-recovery-field-password-repeat
+    id: recovery-field-password-repeat
+    model: authentik_stages_prompt.prompt
+    attrs:
+      field_key: password_repeat
+      label: New password (repeat)
+      type: password
+      required: true
+      placeholder: New password (repeat)
+      placeholder_expression: false
+      order: 1
+  - identifiers:
+      name: tmspline-recovery-password-length
+    id: recovery-policy-password
+    model: authentik_policies_password.passwordpolicy
+    attrs:
+      password_field: password
+      length_min: 10
+      check_static_rules: true
+      error_message: The password needs at least 10 characters.
+  - identifiers:
+      name: tmspline-recovery-prompt
+    id: recovery-prompt
+    model: authentik_stages_prompt.promptstage
+    attrs:
+      fields:
+        - !KeyOf recovery-field-password
+        - !KeyOf recovery-field-password-repeat
+      validation_policies:
+        - !KeyOf recovery-policy-password
+  - identifiers:
+      name: tmspline-recovery-user-write
+    id: recovery-write
+    model: authentik_stages_user_write.userwritestage
+    attrs:
+      user_creation_mode: never_create
+  - identifiers:
+      name: tmspline-recovery-user-login
+    id: recovery-login
+    model: authentik_stages_user_login.userloginstage
+  # Back to the website, as after the signup. Without it a reset that was not started from TMSpline's sign-in page
+  # (the mail's link opened in another browser, or the flow's address opened directly) ends on authentik's own start
+  # page, which TMSpline's accounts may not open ("can only be opened by internal users").
+  - identifiers:
+      name: tmspline-recovery-redirect
+    id: recovery-redirect
+    model: authentik_stages_redirect.redirectstage
+    attrs:
+      mode: static
+      target_static: https://tmspline.ddns.pixartist.de/login
+      keep_context: true
+
+  - identifiers: { target: !KeyOf recovery, stage: !KeyOf recovery-identification, order: 10 }
+    id: recovery-binding-identification
+    model: authentik_flows.flowstagebinding
+    attrs: { evaluate_on_plan: true, re_evaluate_policies: true, policy_engine_mode: any, invalid_response_action: retry }
+  # Looked at only when it is reached: by then the identification stage has named the account.
+  - identifiers: { target: !KeyOf recovery, stage: !KeyOf recovery-deny, order: 15 }
+    id: recovery-binding-deny
+    model: authentik_flows.flowstagebinding
+    attrs: { evaluate_on_plan: false, re_evaluate_policies: true, policy_engine_mode: any, invalid_response_action: retry }
+  - identifiers: { target: !KeyOf recovery, stage: !KeyOf recovery-email, order: 20 }
+    id: recovery-binding-email
+    model: authentik_flows.flowstagebinding
+    attrs: { evaluate_on_plan: true, re_evaluate_policies: true, policy_engine_mode: any, invalid_response_action: retry }
+  - identifiers: { target: !KeyOf recovery, stage: !KeyOf recovery-prompt, order: 30 }
+    model: authentik_flows.flowstagebinding
+    attrs: { evaluate_on_plan: true, re_evaluate_policies: false, policy_engine_mode: any, invalid_response_action: retry }
+  - identifiers: { target: !KeyOf recovery, stage: !KeyOf recovery-write, order: 40 }
+    model: authentik_flows.flowstagebinding
+    attrs: { evaluate_on_plan: true, re_evaluate_policies: false, policy_engine_mode: any, invalid_response_action: retry }
+  - identifiers: { target: !KeyOf recovery, stage: !KeyOf recovery-login, order: 100 }
+    model: authentik_flows.flowstagebinding
+    attrs: { evaluate_on_plan: true, re_evaluate_policies: false, policy_engine_mode: any, invalid_response_action: retry }
+  - identifiers: { target: !KeyOf recovery, stage: !KeyOf recovery-redirect, order: 110 }
+    model: authentik_flows.flowstagebinding
+    attrs: { evaluate_on_plan: true, re_evaluate_policies: false, policy_engine_mode: any, invalid_response_action: retry }
+
+  # As authentik's own recovery flow has it (blueprints/example/flows-recovery-email-verification.yaml).
+  - identifiers: { policy: !KeyOf recovery-skip-if-restored, target: !KeyOf recovery-binding-identification, order: 0 }
+    model: authentik_policies.policybinding
+    attrs: { negate: false, enabled: true, timeout: 30 }
+  # If the check itself fails, the flow stops.
+  - identifiers: { policy: !KeyOf recovery-not-for, target: !KeyOf recovery-binding-deny, order: 0 }
+    model: authentik_policies.policybinding
+    attrs: { negate: false, enabled: true, timeout: 30, failure_result: true }
+
+  # ==== sign-in page ==================================================================================================
+  # authentik's default sign-in (same password, two-factor and login stages), with an identification stage of its own
+  # that links the signup and the password reset.
+  - identifiers:
+      slug: tmspline-login
+    id: login
+    model: authentik_flows.flow
+    attrs:
+      name: TMSpline sign-in
+      title: Sign in to TMSpline
+      designation: authentication
+      authentication: none
+  - identifiers:
+      name: tmspline-login-identification
+    id: login-identification
+    model: authentik_stages_identification.identificationstage
+    attrs:
+      user_fields:
+        - email
+        - username
+      pretend_user_exists: true
+      enrollment_flow: !Find [authentik_flows.flow, [slug, tmspline-signup]]
+      recovery_flow: !KeyOf recovery
+
+  - identifiers: { target: !KeyOf login, stage: !KeyOf login-identification, order: 10 }
+    model: authentik_flows.flowstagebinding
+  - identifiers:
+      target: !KeyOf login
+      stage: !Find [authentik_stages_password.passwordstage, [name, default-authentication-password]]
+      order: 20
+    id: login-binding-password
+    model: authentik_flows.flowstagebinding
+    attrs: { re_evaluate_policies: true }
+  - identifiers:
+      target: !KeyOf login
+      stage: !Find [authentik_stages_authenticator_validate.authenticatorvalidatestage, [name, default-authentication-mfa-validation]]
+      order: 30
+    id: login-binding-mfa
+    model: authentik_flows.flowstagebinding
+  - identifiers:
+      target: !KeyOf login
+      stage: !Find [authentik_stages_user_login.userloginstage, [name, default-authentication-login]]
+      order: 100
+    model: authentik_flows.flowstagebinding
+
+  - identifiers:
+      target: !KeyOf login-binding-password
+      policy: !Find [authentik_policies_expression.expressionpolicy, [name, default-authentication-flow-password-stage]]
+      order: 10
+    model: authentik_policies.policybinding
+    attrs: { failure_result: true }
+  - identifiers:
+      target: !KeyOf login-binding-mfa
+      policy: !Find [authentik_policies_expression.expressionpolicy, [name, default-authentication-flow-authenticator-validate-stage]]
+      order: 10
+    model: authentik_policies.policybinding
+    attrs: { failure_result: true }

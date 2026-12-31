@@ -8,6 +8,7 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; min-height: 100%; }
 body {
   font: 16px/1.55 system-ui, "Segoe UI", Roboto, sans-serif;
@@ -65,6 +66,18 @@ main { max-width: 1040px; margin: 0 auto; padding: 4vh clamp(16px, 4vw, 48px) 48
   box-shadow: 0 6px 18px rgba(255, 138, 61, 0.35);
 }
 .button:hover { filter: brightness(1.08); }
+.button.slim { padding: 6px 13px; font-size: 14px; box-shadow: none; }
+.button.big { padding: 13px 24px; font-size: 18px; }
+.button.ghost {
+  color: var(--text); background: rgba(255, 255, 255, 0.08); border: 1px solid var(--line); box-shadow: none;
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+}
+.cta { display: flex; flex-wrap: wrap; gap: 12px 14px; align-items: center; margin: 26px 0 0; }
+.cta .small { flex-basis: 100%; max-width: 640px; margin: 2px 0 0; color: #c3c8da; text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8); }
+.notice {
+  display: inline-block; margin: 18px 0 0; padding: 9px 14px; border-radius: 9px;
+  background: rgba(226, 48, 74, 0.18); border: 1px solid rgba(226, 48, 74, 0.5);
+}
 .muted { color: var(--muted); font-size: 14px; }
 .hash { flex-basis: 100%; font: 11px ui-monospace, Consolas, monospace; word-break: break-all; opacity: 0.75; }
 .small { font-size: 13.5px; color: var(--muted); }

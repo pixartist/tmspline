@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Data.Sqlite;
 
 namespace TmSpline.Cloud;
@@ -12,7 +13,8 @@ public sealed record TrackFile(string Id, string Name, long Version, DateTimeOff
 /// <summary>A shared track as anyone logged in sees it.</summary>
 public sealed record SharedTrack(string Share, string Name, string Owner, DateTimeOffset Updated, string Data);
 
-public sealed record SaveResult(bool Saved, TrackInfo Track);
+/// <summary>Not saved: the stored track when another machine saved it meanwhile, or <c>Full</c> without one.</summary>
+public sealed record SaveResult(bool Saved, TrackInfo? Track, bool Full = false);
 
 /// <summary>
 /// Users, their tracks and share links in one SQLite file. Users are Authentik's subject ids; a track belongs to one
@@ -44,6 +46,11 @@ public sealed class TrackStore
                 share TEXT UNIQUE);
             CREATE INDEX IF NOT EXISTS tracks_owner ON tracks(owner, updated);
             """);
+        // The size of each track's data in bytes, for the storage limit per user (summed from the index alone).
+        using (var columns = Command(db, "SELECT COUNT(*) FROM pragma_table_info('tracks') WHERE name = 'bytes'"))
+            if (Convert.ToInt32(columns.ExecuteScalar()) == 0)
+                Execute(db, "ALTER TABLE tracks ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0; UPDATE tracks SET bytes = LENGTH(CAST(data AS BLOB));");
+        Execute(db, "CREATE INDEX IF NOT EXISTS tracks_owner_bytes ON tracks(owner, bytes);");
     }
 
     private SqliteConnection Open()
@@ -117,15 +124,17 @@ public sealed class TrackStore
     /// <summary>
     /// Creates or replaces the track. With <paramref name="baseVersion"/>, only when the stored track is still that
     /// version (another machine may have saved it meanwhile); otherwise not saved, and the stored track is returned.
-    /// Null when the id belongs to another user.
+    /// Not saved either (<c>Full</c>) when the user's tracks would take more than <paramref name="maxBytes"/> together,
+    /// unless the save makes the track no larger than it was. Null when the id belongs to another user.
     /// </summary>
-    public SaveResult? Save(string owner, string id, string name, string data, long? baseVersion)
+    public SaveResult? Save(string owner, string id, string name, string data, long? baseVersion, long maxBytes = long.MaxValue)
     {
         using var db = Open();
         using var transaction = db.BeginTransaction();
         long? version = null;
         string? currentOwner = null;
-        using (var read = Command(db, "SELECT owner, version FROM tracks WHERE id = $id", ("$id", id)))
+        long stored = 0;
+        using (var read = Command(db, "SELECT owner, version, bytes FROM tracks WHERE id = $id", ("$id", id)))
         {
             read.Transaction = transaction;
             using var reader = read.ExecuteReader();
@@ -133,17 +142,26 @@ public sealed class TrackStore
             {
                 currentOwner = reader.GetString(0);
                 version = reader.GetInt64(1);
+                stored = reader.GetInt64(2);
             }
         }
         if (currentOwner is not null && currentOwner != owner) return null;
         if (version is { } current && baseVersion is { } expected && expected != current)
             return new SaveResult(false, Info(db, transaction, id));
 
+        long bytes = Encoding.UTF8.GetByteCount(data);
+        if (bytes > stored)
+        {
+            using var sum = Command(db, "SELECT COALESCE(SUM(bytes), 0) FROM tracks WHERE owner = $owner AND id <> $id", ("$owner", owner), ("$id", id));
+            sum.Transaction = transaction;
+            if (Convert.ToInt64(sum.ExecuteScalar()) + bytes > maxBytes) return new SaveResult(false, null, Full: true);
+        }
+
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         using (var write = Command(db, version is null
-                   ? "INSERT INTO tracks (id, owner, name, data, version, created, updated) VALUES ($id, $owner, $name, $data, 1, $now, $now)"
-                   : "UPDATE tracks SET name = $name, data = $data, version = version + 1, updated = $now WHERE id = $id",
-                   ("$id", id), ("$owner", owner), ("$name", name), ("$data", data), ("$now", now)))
+                   ? "INSERT INTO tracks (id, owner, name, data, bytes, version, created, updated) VALUES ($id, $owner, $name, $data, $bytes, 1, $now, $now)"
+                   : "UPDATE tracks SET name = $name, data = $data, bytes = $bytes, version = version + 1, updated = $now WHERE id = $id",
+                   ("$id", id), ("$owner", owner), ("$name", name), ("$data", data), ("$bytes", bytes), ("$now", now)))
         {
             write.Transaction = transaction;
             write.ExecuteNonQuery();

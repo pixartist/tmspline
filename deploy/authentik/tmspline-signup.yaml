@@ -1,0 +1,181 @@
+# TMSpline's public signup in authentik: user name, email and password, a confirmation mail, then signed in and sent
+# on to the TMSpline website. Import it in authentik's admin: Flows and Stages > Flows > Import.
+# The flow is open to everyone as soon as it exists: https://<authentik>/if/flow/tmspline-signup/
+# Needs the group "tmspline" (the TMSpline application is bound to it) and working mail in authentik.
+version: 1
+metadata:
+  name: TMSpline - signup with email confirmation
+  labels:
+    blueprints.goauthentik.io/instantiate: "false"
+entries:
+  - identifiers:
+      slug: tmspline-signup
+    id: flow
+    model: authentik_flows.flow
+    attrs:
+      name: TMSpline signup
+      title: Create your TMSpline account
+      designation: enrollment
+      authentication: require_unauthenticated
+      denied_action: message_continue
+
+  # ---- the form ----------------------------------------------------------------------------------------------------
+  - identifiers:
+      name: tmspline-signup-field-username
+    id: field-username
+    model: authentik_stages_prompt.prompt
+    attrs:
+      field_key: username
+      label: User name
+      type: username
+      required: true
+      placeholder: User name
+      placeholder_expression: false
+      sub_text: Shown as the author of the tracks you share.
+      order: 0
+  - identifiers:
+      name: tmspline-signup-field-email
+    id: field-email
+    model: authentik_stages_prompt.prompt
+    attrs:
+      field_key: email
+      label: Email
+      type: email
+      required: true
+      placeholder: Email
+      placeholder_expression: false
+      sub_text: >-
+        Only to confirm your account and to reset your password.
+        <a href="https://tmspline.ddns.pixartist.de/datenschutz" target="_blank" rel="noopener">Privacy</a>
+      order: 1
+  - identifiers:
+      name: tmspline-signup-field-password
+    id: field-password
+    model: authentik_stages_prompt.prompt
+    attrs:
+      field_key: password
+      label: Password
+      type: password
+      required: true
+      placeholder: Password
+      placeholder_expression: false
+      order: 2
+  - identifiers:
+      name: tmspline-signup-field-password-repeat
+    id: field-password-repeat
+    model: authentik_stages_prompt.prompt
+    attrs:
+      field_key: password_repeat
+      label: Password (repeat)
+      type: password
+      required: true
+      placeholder: Password (repeat)
+      placeholder_expression: false
+      order: 3
+
+  - identifiers:
+      name: tmspline-signup-password-length
+    id: policy-password
+    model: authentik_policies_password.passwordpolicy
+    attrs:
+      password_field: password
+      length_min: 10
+      check_static_rules: true
+      error_message: The password needs at least 10 characters.
+  - identifiers:
+      name: tmspline-signup-unique-email
+    id: policy-email
+    model: authentik_policies_expression.expressionpolicy
+    attrs:
+      expression: |
+        from authentik.core.models import User
+        email = request.context.get("prompt_data", {}).get("email", "")
+        if email and User.objects.filter(email__iexact=email).exists():
+            ak_message("There is already an account with this email address.")
+            return False
+        return True
+  - identifiers:
+      name: tmspline-signup-username
+    id: policy-username
+    model: authentik_policies_expression.expressionpolicy
+    attrs:
+      expression: |
+        import re
+        username = request.context.get("prompt_data", {}).get("username", "")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{2,23}", username):
+            ak_message("The user name needs 3 to 24 characters: letters, digits, dot, dash or underscore, and no dot, dash or underscore at the start.")
+            return False
+        if username.lower() in ("admin", "administrator", "akadmin", "root", "support", "moderator", "tmspline", "nadeo", "ubisoft", "trackmania"):
+            ak_message("This user name is not available.")
+            return False
+        return True
+
+  - identifiers:
+      name: tmspline-signup-prompt
+    id: stage-prompt
+    model: authentik_stages_prompt.promptstage
+    attrs:
+      fields:
+        - !KeyOf field-username
+        - !KeyOf field-email
+        - !KeyOf field-password
+        - !KeyOf field-password-repeat
+      validation_policies:
+        - !KeyOf policy-password
+        - !KeyOf policy-email
+        - !KeyOf policy-username
+
+  # ---- the account: inactive until the mail's link is opened ---------------------------------------------------------
+  - identifiers:
+      name: tmspline-signup-user-write
+    id: stage-write
+    model: authentik_stages_user_write.userwritestage
+    attrs:
+      user_creation_mode: always_create
+      create_users_as_inactive: true
+      create_users_group: !Find [authentik_core.group, [name, tmspline]]
+      user_type: external
+      user_path_template: users/tmspline
+  # "created": made once and left alone by a later import, so a mailbox entered in the stage stays. As made, it uses
+  # authentik's own mail settings; for a sender of TMSpline's own, switch that off in the stage and enter the mailbox
+  # there (host, port, user, password, from address).
+  - identifiers:
+      name: tmspline-signup-email
+    id: stage-email
+    model: authentik_stages_email.emailstage
+    state: created
+    attrs:
+      use_global_settings: true
+      subject: "TMSpline: confirm your email address"
+      template: email/account_confirmation.html
+      token_expiry: hours=24
+      activate_user_on_success: true
+  - identifiers:
+      name: tmspline-signup-user-login
+    id: stage-login
+    model: authentik_stages_user_login.userloginstage
+  # Back to the website, whose /login signs the new user in there (authentik knows them by now).
+  - identifiers:
+      name: tmspline-signup-redirect
+    id: stage-redirect
+    model: authentik_stages_redirect.redirectstage
+    attrs:
+      mode: static
+      target_static: https://tmspline.ddns.pixartist.de/login
+      keep_context: true
+
+  - identifiers: { target: !KeyOf flow, stage: !KeyOf stage-prompt, order: 10 }
+    model: authentik_flows.flowstagebinding
+    attrs: { evaluate_on_plan: false, re_evaluate_policies: true, invalid_response_action: retry }
+  - identifiers: { target: !KeyOf flow, stage: !KeyOf stage-write, order: 20 }
+    model: authentik_flows.flowstagebinding
+    attrs: { evaluate_on_plan: false, re_evaluate_policies: true, invalid_response_action: retry }
+  - identifiers: { target: !KeyOf flow, stage: !KeyOf stage-email, order: 30 }
+    model: authentik_flows.flowstagebinding
+    attrs: { evaluate_on_plan: false, re_evaluate_policies: true, invalid_response_action: retry }
+  - identifiers: { target: !KeyOf flow, stage: !KeyOf stage-login, order: 40 }
+    model: authentik_flows.flowstagebinding
+    attrs: { evaluate_on_plan: false, re_evaluate_policies: true, invalid_response_action: retry }
+  - identifiers: { target: !KeyOf flow, stage: !KeyOf stage-redirect, order: 50 }
+    model: authentik_flows.flowstagebinding
+    attrs: { evaluate_on_plan: false, re_evaluate_policies: true, invalid_response_action: retry }

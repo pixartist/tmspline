@@ -11,11 +11,32 @@
     return r.json();
   };
 
-  void get("/api/me").then((me) => me && ($("user").textContent = me.name), () => {});
+  // Who is looking: a signed-in user gets the downloads, a visitor "Create account" and "Sign in".
+  const site = fetch("/api/site", { credentials: "same-origin" }).then((r) => r.json());
+  const show = (el, on) => el && (el.hidden = !on);
+  site.then((s) => {
+    if (s.user) $("user").textContent = s.user;
+    show($("signed-in"), !!s.user);
+    show($("signed-out"), !s.user);
+    show($("cta"), !s.user);
+    document.querySelectorAll("[data-signup]").forEach((el) => show(el, s.signup));
+    show($("invite-only"), !s.signup);
+    if (!s.user && new URLSearchParams(location.search).get("signin") === "failed") {
+      $("notice").textContent = "Signing in did not go through. Please try again.";
+      show($("notice"), true);
+    }
+  }, () => {});
 
   const app = $("app-download"), plugin = $("plugin-download");
   if (app) {
-    get("/api/app/latest").then((r) => {
+    site.then((s) => {
+      if (s.user) return true;
+      // The downloads come with the account.
+      app.innerHTML = (s.signup ? `<a class="button" href="/signup">Create an account to download</a>` : `<a class="button" href="/login">Sign in to download</a>`)
+        + `<span class="muted">${s.version ? `TMSpline ${esc(s.version)} · ` : ""}for Windows · free</span>`;
+      plugin.innerHTML = `<span class="muted">The download comes with your account.</span>`;
+      return false;
+    }, () => true).then((signedIn) => signedIn && get("/api/app/latest").then((r) => {
       const link = (f, label) => f
         ? `<a class="button" href="${esc(f.url)}" download>${label}</a><span class="muted">${esc(f.name)} · ${mb(f.size)}</span>`
           + `<span class="muted hash" title="SHA-256 of the file, to check the download">SHA-256 ${esc(f.sha256)}</span>`
@@ -23,7 +44,7 @@
       app.innerHTML = r ? link(r.app, `Download TMSpline ${esc(r.version)}`) + (r.notes ? `<p class="small">${esc(r.notes)}</p>` : "")
         : `<span class="muted">No release yet: coming soon.</span>`;
       plugin.innerHTML = r ? link(r.plugin, "Download the plugin") : `<span class="muted">Coming with the first release.</span>`;
-    }, () => (app.innerHTML = `<span class="muted">Could not load the release.</span>`));
+    }, () => (app.innerHTML = `<span class="muted">Could not load the release.</span>`)));
   }
 
   const gallery = $("gallery"), lightbox = $("lightbox");

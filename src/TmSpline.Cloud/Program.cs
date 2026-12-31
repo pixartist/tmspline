@@ -11,6 +11,9 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Options;
 using TmSpline.Cloud;
 
+// Set for a minute when a return from Authentik failed and the sign-in is tried once more.
+const string RetryCookie = "tmspline-retry";
+
 var builder = WebApplication.CreateBuilder(args);
 var config = builder.Configuration;
 
@@ -26,6 +29,8 @@ builder.Configuration.AddJsonFile(siteFile, optional: true, reloadOnChange: true
 builder.Services.Configure<SiteOperator>(config.GetSection("Site:Operator"));
 var maxTrackBytes = config.GetValue("Cloud:MaxTrackBytes", 5_000_000);
 var maxTracks = config.GetValue("Cloud:MaxTracksPerUser", 1000);
+// All of a user's tracks together.
+var maxUserBytes = config.GetValue("Cloud:MaxBytesPerUser", 200_000_000L);
 
 builder.Services.AddSingleton(new TrackStore(Path.Combine(dataDir, "tmspline.db")));
 builder.Services.AddSingleton(new Releases(releasesDir));
@@ -92,6 +97,19 @@ else
             o.MapInboundClaims = false;
             o.GetClaimsFromUserInfoEndpoint = true;
             o.TokenValidationParameters.NameClaimType = "preferred_username";
+            // Coming back from Authentik without this browser's sign-in (a sign-in page left open for too long, or
+            // opened twice): sign in once more, which Authentik answers at once; a second failure in a row ends on
+            // the start page with a note instead of an error page.
+            o.Events.OnRemoteFailure = c =>
+            {
+                var again = !c.Request.Cookies.ContainsKey(RetryCookie);
+                if (again)
+                    c.Response.Cookies.Append(RetryCookie, "1", new CookieOptions
+                        { MaxAge = TimeSpan.FromMinutes(1), HttpOnly = true, Secure = true, SameSite = SameSiteMode.Lax });
+                c.Response.Redirect(again ? "/login" : "/?signin=failed");
+                c.HandleResponse();
+                return Task.CompletedTask;
+            };
             o.Events.OnTokenValidated = c =>
             {
                 if (c.Principal is { } user) c.HttpContext.RequestServices.GetRequiredService<TrackStore>().Touch(Users.Id(user), Users.Name(user));
@@ -118,34 +136,87 @@ var app = builder.Build();
 app.UseForwardedHeaders();
 app.UseExceptionHandler();
 app.UseStatusCodePages();
-// Styles, scripts and the background: public (the pages and everything with content need a login).
-app.UseStaticFiles();
+// Styles, scripts and the background: public, like the start page (everything with a user's content needs a login).
+// "no-cache": the browser asks each time whether its copy is still the current one (a short "not modified" answer).
+// Without it a browser goes on using the script and styles of the build before a deploy for hours, on a page that
+// is already the new one: the start page then shows buttons the new script would have hidden.
+app.UseStaticFiles(new StaticFileOptions { OnPrepareResponse = f => f.Context.Response.Headers.CacheControl = "no-cache" });
 app.UseAuthentication();
 app.UseAuthorization();
+// Pages are asked for anew each time, like the scripts and styles: an old copy of a page names old files.
+app.Use(async (c, next) =>
+{
+    c.Response.OnStarting(() =>
+    {
+        if (c.Response.ContentType?.StartsWith("text/html") == true && c.Response.Headers.CacheControl.Count == 0)
+            c.Response.Headers.CacheControl = "no-cache";
+        return Task.CompletedTask;
+    });
+    await next();
+});
 
+// A page names its scripts and stylesheets with "?v=<hash of the file>", and is itself asked for anew each time
+// ("no-cache", below). A browser that holds the files of the build before a deploy then never runs them on the new
+// page: the old script sent every visitor of the now public start page to the sign-in, and the old styles showed what
+// the page hides. The files only change with a deploy, which restarts the service, so each hash is taken once.
+var assetStamps = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
+string Stamped(string html) => Regex.Replace(html, """(?<=(?:href|src)=")/([\w.-]+\.(?:css|js))(?=")""", m =>
+{
+    var stamp = assetStamps.GetOrAdd(m.Groups[1].Value, name =>
+    {
+        var file = Path.Combine(app.Environment.WebRootPath, name);
+        return File.Exists(file) ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file)))[..12].ToLowerInvariant() : "";
+    });
+    return stamp.Length > 0 ? $"{m.Value}?v={stamp}" : m.Value;
+});
 var pages = Path.Combine(builder.Environment.ContentRootPath, "Pages");
-IResult Page(string file) => Results.File(Path.Combine(pages, file), "text/html; charset=utf-8");
+var pageTexts = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
+IResult Page(string file) => Results.Content(pageTexts.GetOrAdd(file, f => Stamped(File.ReadAllText(Path.Combine(pages, f)))), "text/html; charset=utf-8");
 
 // ---- website -------------------------------------------------------------------------------------------------------
-app.MapGet("/", () => Page("index.html")).RequireAuthorization("web");
+// The start page is public: what TMSpline is, with "Create account" and "Sign in" for visitors.
+app.MapGet("/", () => Page("index.html"));
 app.MapGet("/s/{share}", (string share) => Page("share.html")).RequireAuthorization("web");
 // Public, like the law wants them: reachable without an account.
-app.MapGet("/impressum", (IOptionsMonitor<SiteOperator> site) => Results.Content(LegalPages.Impressum(site.CurrentValue), "text/html; charset=utf-8"));
-app.MapGet("/datenschutz", (IOptionsMonitor<SiteOperator> site) => Results.Content(LegalPages.Datenschutz(site.CurrentValue), "text/html; charset=utf-8"));
+app.MapGet("/impressum", (IOptionsMonitor<SiteOperator> site) => Results.Content(Stamped(LegalPages.Impressum(site.CurrentValue)), "text/html; charset=utf-8"));
+app.MapGet("/datenschutz", (IOptionsMonitor<SiteOperator> site) => Results.Content(Stamped(LegalPages.Datenschutz(site.CurrentValue)), "text/html; charset=utf-8"));
 if (!app.Services.GetRequiredService<IOptionsMonitor<SiteOperator>>().CurrentValue.Complete)
     app.Logger.LogWarning("Site:Operator is incomplete ({File}): the Impressum shows no operator", siteFile);
-app.MapGet("/login", (string? returnUrl) => Results.Challenge(
-    new AuthenticationProperties { RedirectUri = returnUrl is { } r && r.StartsWith('/') && !r.StartsWith("//") ? r : "/" }));
+app.MapGet("/login", (string? returnUrl, HttpContext c) =>
+{
+    var target = returnUrl is { } r && r.StartsWith('/') && !r.StartsWith("//") ? r : "/";
+    if (devUser is null) return Results.Challenge(new AuthenticationProperties { RedirectUri = target });
+    c.Response.Cookies.Delete(DevAuthentication.VisitorCookie);
+    return Results.Redirect(target);
+});
+// Signups are open when Auth:SignupUrl names Authentik's signup flow (https://<authentik>/if/flow/<slug>/); without
+// it accounts are by invitation and the start page says so. Read per request, so site.json can switch it. The flow
+// ends by sending the new user to /login here, which signs them in.
+string? SignupUrl() => config["Auth:SignupUrl"] is { Length: > 0 } url ? url : null;
+app.MapGet("/signup", (HttpContext c) =>
+    c.User.Identity?.IsAuthenticated == true || SignupUrl() is not { } url ? Results.Redirect("/")
+    : devUser is not null ? Results.Redirect("/login")
+    : Results.Redirect(url));
+// Forgetting the cookie here is not a sign-out that lasts: Authentik still knows the browser, signs the same account
+// in again without asking at the next "Sign in", and refuses its signup and password-reset pages. Auth:SignOutUrl
+// names Authentik's sign-out flow (https://<authentik>/if/flow/tmspline-logout/), which ends that session too and
+// sends the browser back here. Read per request, like the signup address.
+string? SignOutUrl() => config["Auth:SignOutUrl"] is { Length: > 0 } url ? url : null;
 app.MapPost("/logout", async (HttpContext c) =>
 {
+    if (devUser is not null)
+    {
+        c.Response.Cookies.Append(DevAuthentication.VisitorCookie, "1");
+        return Results.Redirect("/");
+    }
     await c.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-    return Results.Redirect("/");
+    return Results.Redirect(SignOutUrl() ?? "/");
 }).RequireAuthorization("web");
+// The start page's screenshots are public with it.
 app.MapGet("/media/{file}", (string file) =>
     MediaFiles.IsImage(file) && File.Exists(Path.Combine(mediaDir, file))
         ? Results.File(Path.Combine(mediaDir, file), MediaFiles.ContentType(file))
-        : Results.NotFound())
-    .RequireAuthorization("web");
+        : Results.NotFound());
 app.MapGet("/download/{file}", (string file, Releases releases) =>
     releases.PathOf(file) is { } path ? Results.File(path, "application/octet-stream", file) : Results.NotFound())
     .RequireAuthorization("api");
@@ -155,6 +226,28 @@ app.MapGet("/download/{file}", (string file, Releases releases) =>
 app.MapGet("/api/client", () => devUser is not null
     ? Results.Ok(new { dev = true })
     : Results.Ok(new { authority = config["Auth:Authority"], clientId = config["Auth:ClientId"] }));
+
+// Public: what the start page shows a visitor (who is signed in, whether signups are open, the current version).
+app.MapGet("/api/site", (HttpContext c, Releases releases) => Results.Ok(new
+{
+    user = c.User.Identity?.IsAuthenticated == true ? Users.Name(c.User) : null,
+    signup = SignupUrl() is not null,
+    version = releases.Latest()?.Version,
+}));
+// Public: the start page's screenshots, gallery.json in the media folder, [{ "image", "thumb", "caption" }], images that exist.
+app.MapGet("/api/gallery", () =>
+{
+    var file = Path.Combine(mediaDir, "gallery.json");
+    if (!File.Exists(file)) return Results.Ok(Array.Empty<GalleryImage>());
+    var list = JsonSerializer.Deserialize<GalleryImage[]>(File.ReadAllText(file), new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [];
+    return Results.Ok(list
+        .Where(g => MediaFiles.IsImage(g.Image) && File.Exists(Path.Combine(mediaDir, g.Image)))
+        .Select(g => g with
+        {
+            Image = "/media/" + g.Image,
+            Thumb = g.Thumb is { } t && MediaFiles.IsImage(t) && File.Exists(Path.Combine(mediaDir, t)) ? "/media/" + t : "/media/" + g.Image,
+        }));
+});
 
 var api = app.MapGroup("/api").RequireAuthorization("api");
 // Requests with the login cookie that change something must come from TMSpline's own pages (not another site's form).
@@ -171,21 +264,6 @@ api.AddEndpointFilter(async (context, next) =>
 
 api.MapGet("/me", (ClaimsPrincipal user) => new { id = Users.Id(user), name = Users.Name(user) });
 api.MapGet("/app/latest", (Releases releases) => releases.Latest() is { } r ? Results.Ok(r) : Results.NoContent());
-// The start page's screenshots: gallery.json in the media folder, [{ "image", "thumb", "caption" }], images that exist.
-api.MapGet("/gallery", () =>
-{
-    var file = Path.Combine(mediaDir, "gallery.json");
-    if (!File.Exists(file)) return Results.Ok(Array.Empty<GalleryImage>());
-    var list = JsonSerializer.Deserialize<GalleryImage[]>(File.ReadAllText(file), new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [];
-    return Results.Ok(list
-        .Where(g => MediaFiles.IsImage(g.Image) && File.Exists(Path.Combine(mediaDir, g.Image)))
-        .Select(g => g with
-        {
-            Image = "/media/" + g.Image,
-            Thumb = g.Thumb is { } t && MediaFiles.IsImage(t) && File.Exists(Path.Combine(mediaDir, t)) ? "/media/" + t : "/media/" + g.Image,
-        }));
-});
-
 api.MapGet("/tracks", (ClaimsPrincipal user, TrackStore store) => store.List(Users.Id(user)));
 api.MapGet("/tracks/{id}", (string id, ClaimsPrincipal user, TrackStore store) =>
     store.Get(Users.Id(user), id) is { } t
@@ -202,11 +280,15 @@ api.MapPut("/tracks/{id}", (string id, SaveTrackRequest body, ClaimsPrincipal us
     if (name.Length is 0 or > 120) return Results.Problem("The track needs a name (at most 120 characters).", statusCode: StatusCodes.Status400BadRequest);
     var owner = Users.Id(user);
     if (body.BaseVersion is null && store.Get(owner, id) is null && store.Count(owner) >= maxTracks)
-        return Results.Problem($"At most {maxTracks} tracks per user.", statusCode: StatusCodes.Status409Conflict);
-    return store.Save(owner, id, name, data, body.BaseVersion) switch
+        return Results.Problem($"At most {maxTracks} tracks per user.", statusCode: StatusCodes.Status413PayloadTooLarge);
+    return store.Save(owner, id, name, data, body.BaseVersion, maxUserBytes) switch
     {
         null => Results.NotFound(),
         { Saved: true } saved => Results.Ok(saved.Track),
+        // (413, not 409: the app reads a 409 as "changed on another PC".)
+        { Full: true } => Results.Problem(
+            $"Your tracks take up more than {maxUserBytes / 1_000_000} MB online. Delete some you no longer need (Open… → Your tracks).",
+            statusCode: StatusCodes.Status413PayloadTooLarge),
         // Saved elsewhere since the client loaded it: the client decides which version to keep.
         var conflict => Results.Conflict(conflict.Track),
     };
@@ -230,7 +312,6 @@ app.Run();
 
 static string Json<T>(T value) => JsonSerializer.Serialize(value, new JsonSerializerOptions(JsonSerializerDefaults.Web));
 
-/// <summary>PUT /api/tracks/{id}: the track file, its name and the version the client last loaded (null: new or overwrite).</summary>
 internal sealed record GalleryImage(string Image, string? Thumb, string? Caption);
 
 internal static partial class MediaFiles
@@ -248,6 +329,7 @@ internal static partial class MediaFiles
     private static partial Regex Pattern();
 }
 
+/// <summary>PUT /api/tracks/{id}: the track file, its name and the version the client last loaded (null: new or overwrite).</summary>
 internal sealed record SaveTrackRequest(string? Name, JsonElement Data, long? BaseVersion);
 
 internal static partial class TrackIds
@@ -268,14 +350,19 @@ internal static class Users
         user.FindFirstValue("preferred_username") ?? user.FindFirstValue("name") ?? user.FindFirstValue("nickname") ?? Id(user);
 }
 
-/// <summary>Development only (Auth:DevUser): every request is signed in as that user, no Authentik needed.</summary>
+/// <summary>
+/// Development only (Auth:DevUser): every request is signed in as that user, no Authentik needed. "Sign out" sets a
+/// cookie that makes the browser a visitor until it signs in again, to see the public start page.
+/// </summary>
 internal sealed class DevAuthentication(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder,
     IConfiguration configuration) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
     public const string SchemeName = "dev";
+    public const string VisitorCookie = "tmspline-dev-visitor";
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
+        if (Request.Cookies.ContainsKey(VisitorCookie)) return Task.FromResult(AuthenticateResult.NoResult());
         var name = configuration["Auth:DevUser"]!;
         // X-Dev-User switches users (to try sharing between two accounts).
         if (Request.Headers["X-Dev-User"] is { Count: > 0 } other) name = other.ToString();

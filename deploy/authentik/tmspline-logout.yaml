@@ -1,0 +1,44 @@
+# TMSpline's sign-out in authentik: ends the authentik session of the browser, then sends it back to the TMSpline
+# website. Import it in authentik's admin (Flows and Stages > Flows > Import); the website uses it once its
+# Auth:SignOutUrl names https://<authentik>/if/flow/tmspline-logout/.
+#
+# Without it, "Sign out" on the website only forgets the website's own cookie: authentik still knows the browser, signs
+# the same account in again without asking, and refuses its signup and password-reset pages (they are for visitors
+# who are not signed in).
+version: 1
+metadata:
+  name: TMSpline - sign-out
+  labels:
+    blueprints.goauthentik.io/instantiate: "false"
+entries:
+  - identifiers:
+      slug: tmspline-logout
+    id: flow
+    model: authentik_flows.flow
+    attrs:
+      name: TMSpline sign-out
+      title: Signing out of TMSpline
+      designation: invalidation
+      # Open to a browser that is not signed in as well: it just goes back to the website.
+      authentication: none
+      denied_action: message_continue
+
+  - identifiers:
+      name: tmspline-logout-user-logout
+    id: stage-logout
+    model: authentik_stages_user_logout.userlogoutstage
+  - identifiers:
+      name: tmspline-logout-redirect
+    id: stage-redirect
+    model: authentik_stages_redirect.redirectstage
+    attrs:
+      mode: static
+      target_static: https://tmspline.ddns.pixartist.de/
+      keep_context: false
+
+  - identifiers: { target: !KeyOf flow, stage: !KeyOf stage-logout, order: 10 }
+    model: authentik_flows.flowstagebinding
+    attrs: { evaluate_on_plan: false, re_evaluate_policies: true, invalid_response_action: retry }
+  - identifiers: { target: !KeyOf flow, stage: !KeyOf stage-redirect, order: 20 }
+    model: authentik_flows.flowstagebinding
+    attrs: { evaluate_on_plan: false, re_evaluate_policies: true, invalid_response_action: retry }

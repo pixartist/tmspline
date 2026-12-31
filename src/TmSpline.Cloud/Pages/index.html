@@ -10,8 +10,10 @@
   <canvas id="scene" aria-hidden="true"></canvas>
   <header class="bar">
     <span class="brand">TMSpline</span>
-    <span class="user"><span id="user"></span>
+    <span class="user" id="signed-in" hidden><span id="user"></span>
       <form method="post" action="/logout"><button class="link">Sign out</button></form></span>
+    <span class="user" id="signed-out" hidden><a href="/login">Sign in</a>
+      <a class="button slim" href="/signup" data-signup>Create account</a></span>
   </header>
 
   <main>
@@ -19,6 +21,15 @@
       <h1>Draw the track.<br /><span>Drive it in Trackmania.</span></h1>
       <p class="lead">TMSpline builds Trackmania roads from splines: drag points, bank the road, bend it into
         half-pipes and tubes, set width and borders per point, and send it straight into the game's editor.</p>
+      <p class="notice" id="notice" hidden></p>
+      <div class="cta" id="cta" hidden>
+        <a class="button big" href="/signup" data-signup>Create a free account</a>
+        <a class="button ghost" href="/login">Sign in</a>
+        <p class="small" data-signup>An account is free. It is what the app signs in with: it keeps your tracks online,
+          lets you share them and brings the updates. It needs a user name and an email address
+          (<a href="/datenschutz">privacy</a>).</p>
+        <p class="small" id="invite-only" hidden>Accounts are by invitation for now.</p>
+      </div>
     </section>
 
     <section class="gallery" id="gallery" hidden></section>
@@ -50,7 +61,8 @@
     <section class="steps">
       <h2>Getting started</h2>
       <ol>
-        <li><b>Install the app</b> and sign in with this account: your tracks are saved here and follow you between PCs.</li>
+        <li><b>Create an account</b>, install the app and sign in with it: your tracks are saved here and follow you
+          between PCs.</li>
         <li><b>Draw a track.</b> Ctrl+click the ground to add points, drag them and their handles, Q/E banks.</li>
         <li><b>Export.</b> Export map downloads a .Map.Gbx; Export to game puts it into your Maps folder.</li>
         <li><b>With the plugin:</b> open the map in the game's editor once. After that every export reloads it there,

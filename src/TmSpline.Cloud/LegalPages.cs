@@ -11,6 +11,11 @@ public sealed class SiteOperator
     public string Email { get; set; } = "";
     /// <summary>How long authentik keeps its event log (login events with IP addresses), as shown on the privacy page.</summary>
     public string AuthEventRetention { get; set; } = "";
+    /// <summary>
+    /// The mail service authentik sends its mails through (confirmation, password reset), when that is not the
+    /// operator's own server: named on the privacy page, as it receives the address and the mail.
+    /// </summary>
+    public string MailProvider { get; set; } = "";
 
     public bool Complete => Name.Length > 0 && Address.Length > 0 && Email.Length > 0;
 }
@@ -71,8 +76,11 @@ public static class LegalPages
           fremder Server (Schriften, Skripte, Bilder).</p>
 
         <h2>Konto und Anmeldung</h2>
-        <p>Ein Konto gibt es nur auf Einladung. Bei der Registrierung und Anmeldung über authentik werden
-          Benutzername, E-Mail-Adresse und das Passwort (nur als Hash) gespeichert. authentik protokolliert
+        <p>Für den Download der App, das Speichern und das Teilen von Strecken brauchst du ein Konto. Bei der
+          Registrierung und Anmeldung über authentik werden Benutzername, E-Mail-Adresse und das Passwort (nur als
+          Hash) gespeichert. An die E-Mail-Adresse gehen nur die Bestätigung der Registrierung und, wenn du es
+          anforderst, ein Link zum Zurücksetzen des Passworts{(o.MailProvider.Length > 0 ? "; versendet werden diese E-Mails über " + E(o.MailProvider) : "")}.
+          Konten, deren E-Mail-Adresse nicht bestätigt wird, werden regelmäßig gelöscht. authentik protokolliert
           Anmeldungen und sicherheitsrelevante Ereignisse mit Zeitpunkt und IP-Adresse, um Missbrauch zu erkennen;
           diese Einträge werden {(o.AuthEventRetention.Length > 0 ? "nach " + E(o.AuthEventRetention) : "regelmäßig")}
           gelöscht. Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO (Bereitstellung des Dienstes) und für das

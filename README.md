@@ -71,12 +71,19 @@ desktop app sends Authentik's access token. SQLite (`Cloud:DataDir/tmspline.db`)
 dotnet run --project src/TmSpline.Cloud   # http://localhost:5090, development: everyone is signed in as "dev"
 ```
 
-- Website: `/` (app and plugin download, getting started), `/s/{share}` (a shared track). Both need a login.
+- Website: `/` (public: what TMSpline is, "Create account" and "Sign in"; signed in: app and plugin download),
+  `/s/{share}` (a shared track, needs a login), `/impressum` and `/datenschutz` (public). Pages name their scripts
+  and styles with a hash of the file, so a browser never runs the files of an earlier build on a new page.
+- Accounts: `Auth:SignupUrl` names Authentik's signup flow and opens signups ("Create account" on the start page);
+  empty or missing, accounts are by invitation and the page says so. `Auth:SignOutUrl` names Authentik's sign-out
+  flow, so "Sign out" ends the Authentik session too. The flows are in `deploy/authentik` (see its README).
+- Storage: `Cloud:MaxBytesPerUser` (200 MB by default) for all of a user's tracks together; a save beyond it is
+  refused with 413.
 - API (`/api`, login cookie or bearer token; changes with the cookie need the header `X-TMSpline: 1`):
   `GET /me`, `GET /tracks`, `GET|PUT|DELETE /tracks/{id}` (PUT with `baseVersion`: 409 with the stored version when
   another machine saved meanwhile), `POST|DELETE /tracks/{id}/share`, `GET /shared/{share}`, `GET /app/latest`.
 - Screenshots on the start page: `Cloud:MediaDir` (default `media` next to the data folder, `/opt/tmspline/media` on
-  the Mac) with `gallery.json` (`[{ "image", "thumb", "caption" }]`) and the images, served to signed-in users only.
+  the Mac) with `gallery.json` (`[{ "image", "thumb", "caption" }]`) and the images, public like the start page.
   They stay out of the repository, as they show the game's textures and blocks from a converted block library.
 - Releases: `Cloud:ReleasesDir` (default `data/releases`) holds the files and `latest.json`
   (`{ "version", "app", "plugin", "notes" }`); only the files it names are downloadable (`/download/{file}`).
