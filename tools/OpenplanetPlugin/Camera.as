@@ -1,5 +1,6 @@
 // Camera unlock: lets the map editor's camera leave the 48x48 grid and go higher than usual. TMSpline tracks may run
-// up to 2 km outside the grid (the game keeps and drives them there), and the editor's camera would stop at the edge.
+// up to 2 km outside the grid and 8 km high (the game keeps and drives them there), and the editor's camera would stop
+// at the edge and at its own ceiling.
 //
 // The editor's orbital camera keeps its position limits right after its targeted position: the lowest and highest
 // X/Z (two vec2) and the height range (a vec2). We widen them once per editor session. Approach and offsets from
@@ -12,6 +13,9 @@ bool S_UnlockCamera = true;
 const uint16 CAMERA_MIN_XZ = 0x18;
 const uint16 CAMERA_MAX_XZ = 0x20;
 const uint16 CAMERA_HEIGHT_RANGE = 0x28;
+// How low and how high the camera's target may go, meters (TMSpline's roads go up to 8000 m; with room above).
+const float CAMERA_BOTTOM = -100;
+const float CAMERA_TOP = 100000;
 
 void CameraLoop()
 {
@@ -33,10 +37,11 @@ void UnlockEditorCamera(uint16 target)
     auto editor = cast<CGameCtnEditorFree>(GetApp().Editor);
     if (editor is null || editor.OrbitalCameraControl is null) return;
     auto camera = editor.OrbitalCameraControl;
-    // Already widened in this editor session.
-    if (Dev::GetOffsetVec2(camera, target + CAMERA_MIN_XZ).x <= -1000000) return;
+    // Already widened in this editor session (the height too: an older version of the plugin stopped at 4000 m).
+    if (Dev::GetOffsetVec2(camera, target + CAMERA_MIN_XZ).x <= -1000000
+        && Dev::GetOffsetVec2(camera, target + CAMERA_HEIGHT_RANGE).y >= CAMERA_TOP) return;
     Dev::SetOffset(camera, target + CAMERA_MIN_XZ, vec2(-90000000));
     Dev::SetOffset(camera, target + CAMERA_MAX_XZ, vec2(90000000));
-    Dev::SetOffset(camera, target + CAMERA_HEIGHT_RANGE, vec2(-100, 4000));
+    Dev::SetOffset(camera, target + CAMERA_HEIGHT_RANGE, vec2(CAMERA_BOTTOM, CAMERA_TOP));
     trace("Editor camera unlocked");
 }
