@@ -8,7 +8,7 @@ import { buildPreview, buildTerrain, dabTerrain, loadItemShape, type ItemPlaceme
 import { BlockLayer, blockMatrix, blockSize, freeRotation, GHOST_OPACITY, GROUND_ADAPTER_FLAG, occupiedCells, pillarColumns, SHADOW_Y, VanillaLibrary } from "./vanilla";
 import { generateScenery, landPieces, roadColumns, roadFootprint, type SceneryLandOptions } from "./scenery";
 import { ItemLayer } from "./items";
-import { DEFAULT_ITEM, itemCatalog, itemLabel, loadItemCatalog, type CatalogItem, type ItemFamily } from "./placeables";
+import { DEFAULT_ITEM, itemCatalog, itemLabel, itemPlane, loadItemCatalog, type CatalogItem, type ItemFamily } from "./placeables";
 import { attachItem, type Attachment } from "./attach";
 import { generateTerrain, terrainPieces, type TerrainDebug } from "./terrain";
 import { buildTerrainGrid, meshHeightAt, plantOnTerrain, terrainHeight } from "./ownTerrain";
@@ -1370,7 +1370,7 @@ export class Editor {
         const file = lib?.itemMesh(item.name) ?? null;
         const matrix = this.mapItemMatrix(item);
         const model = new THREE.Mesh(new THREE.BufferGeometry(),
-          lib && file ? lib.materialsOf("", undefined, color) : new THREE.MeshStandardMaterial({ color: ITEM_TINTS[color] ?? parseInt(shape.tint, 16), roughness: 0.8 }));
+          lib && file ? lib.itemMaterials(color, itemPlane(item.name)) : new THREE.MeshStandardMaterial({ color: ITEM_TINTS[color] ?? parseInt(shape.tint, 16), roughness: 0.8 }));
         model.userData = { mapItem: index, ownMaterial: !(lib && file) };
         model.matrixAutoUpdate = false;
         model.matrix.copy(matrix);
@@ -3896,7 +3896,7 @@ export class Editor {
         ghost.ready = true;
         if (this.placeMode === "Item" && this.lastPointer) this.updatePlacePreview(this.lastPointer);
       };
-      if (lib && file) lib.geometry(file).then((geo) => show(geo, lib.ghostMaterials(color))).catch((err) => console.warn(err));
+      if (lib && file) lib.geometry(file).then((geo) => show(geo, lib.ghostMaterials(color, itemPlane(item.name)))).catch((err) => console.warn(err));
       else {
         this.standInGeometry(item.name).then((geo) => {
           if (this.ghost === ghost) this.ghostStandIn.color.set(ITEM_TINTS[color] ?? parseInt(item.tint, 16));
@@ -4214,7 +4214,7 @@ export class Editor {
       const color = track.objects[item.object]?.color ?? "Default";
       lib.geometry(file).then((geo) => {
         if (!road.parent) return; // replaced while the model loaded
-        const model = new THREE.Mesh(geo, lib.materialsOf("", undefined, color));
+        const model = new THREE.Mesh(geo, lib.itemMaterials(color, itemPlane(item.name)));
         model.matrixAutoUpdate = false;
         model.matrix.copy(matrix);
         model.matrixWorld.copy(matrix); // (the road it hangs on is not moved)

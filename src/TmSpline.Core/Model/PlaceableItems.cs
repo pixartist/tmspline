@@ -64,6 +64,18 @@ public sealed record PlaceableItem(string Name, ItemFamily Family, IReadOnlyList
 
     /// <summary>The game's snapping of the item (grid, magnets), or null: the game has none for it.</summary>
     public ItemSnap? Snap { get; init; }
+
+    /// <summary>
+    /// What the item is to the race (the game's start, checkpoint, finish and multilap gates): the map's file says so
+    /// on each such item, so the export writes it (MapExporter). None for every other item.
+    /// </summary>
+    public Waypoint Waypoint { get; init; }
+
+    /// <summary>
+    /// The item's model is mostly one of the game's see-through planes (a gate's effect or race plane under its beam):
+    /// the editor draws that plane in the item's <see cref="Tint"/>, where it leaves such planes out on blocks.
+    /// </summary>
+    public bool Plane { get; init; }
 }
 
 /// <summary>An option of a kind (size, shape, motion, colour variant ...): what tells its items apart.</summary>
@@ -120,9 +132,28 @@ public static partial class PlaceableItems
     /// </param>
     /// <param name="Turn">See <see cref="PlaceableItem.Turn"/>.</param>
     /// <param name="Centred">See <see cref="PlaceableItem.Centred"/>.</param>
+    /// <param name="Waypoint">See <see cref="PlaceableItem.Waypoint"/>.</param>
     private sealed record Rule(string Key, string Label, string Group, string Pattern, string[] Axes, Func<Func<string, string>, Look> Look,
         bool OnRoad = false, string Tint = Grey, Dictionary<string, string>? Labels = null, Dictionary<string, string[]>? Order = null, char Spin = ' ',
-        double Turn = 0, bool Centred = false);
+        double Turn = 0, bool Centred = false, Waypoint Waypoint = Waypoint.None, bool Plane = false);
+
+    /// <summary>The heading of the game's gate items (beside the editor's own gates, which are fitted to the road).</summary>
+    private const string Gates = "Gates (the game's)";
+
+    /// <summary>
+    /// A gate item's stand-in while it has no measurement. Measured: a beam 1 m high and 2 m deep hanging 8 m over the
+    /// item's origin, as wide as the name says, with the see-through plane under it down to the origin's height (no
+    /// posts: the game hangs them on show rigs and pillars by the magnets at the beam's ends).
+    /// </summary>
+    private static Look GateLook(double width, string? tint = null) => new(ItemBox.Of(width, 9, 2), 0, Tint: tint);
+
+    /// <summary>
+    /// The race gates' makes (seen on the models): "Center" is the beam alone, hanging; "Left" and "Right" stand on a post
+    /// at that end, as seen driving through along the item's +Z (the item's +X is the driver's left). The finish without
+    /// a make in its name ("GateFinish8m") has its post on the right.
+    /// </summary>
+    private static readonly Dictionary<string, string> GateShapes = new()
+        { ["Shape:Center"] = "Hanging (no post)", ["Shape:Left"] = "Post on the left", ["Shape:Right"] = "Post on the right", ["Shape:"] = "Post on the right" };
 
     private static double N(string text) => double.Parse(Regex.Match(text, @"\d+").Value);
     /// <summary>"" 1, "X2" 2, "X4" 4.</summary>
@@ -250,6 +281,39 @@ public static partial class PlaceableItems
                 : new(ItemBox.Centred(6, 6, 8 * Times(o("Length"))), Underside, o("Piece") == "Straight" ? ItemStandIn.Along : ItemStandIn.Box), Tint: Inflatable,
             Labels: new() { ["Piece:Slope2Straight"] = "Slope 2, straight", ["Piece:Slope4Straight"] = "Slope 4, straight", ["Piece:SlopeBase"] = "Slope, base", ["Piece:SlopeStart"] = "Slope, start", ["Piece:SlopeEnd"] = "Slope, end" },
             Order: new() { ["Piece"] = ["Straight", "Curve1", "Curve2", "Curve3", "Curve4", "SlopeBase", "SlopeStart", "Slope2Straight", "Slope4Straight", "SlopeEnd"] }),
+
+        // ---- Gates: the game's gate items (not its gate blocks, which the editor's own Gate objects can look like). They
+        // work as in the game by being there: the effect and car gates by their own trigger, the race's gates by what the
+        // map's file says of them (Waypoint). The size in the name is the width. Measured: a beam 8 m over the origin with
+        // the see-through plane under it (the start has none); the three older car gates are big themed frames on the ground.
+        new("EffectGate", "Effect gate", Gates, @"^GateSpecial(?<Size>\d+)m(?<Effect>[A-Za-z]+\d?)$", ["Effect", "Size"],
+            // (The colours of the editor's own effect gates, Surfaces.EffectGate.)
+            o => GateLook(N(o("Size")), o("Effect") switch
+            {
+                "Turbo" => "F0D020", "Turbo2" => "E03020", "TurboRoulette" => "F08020", "Boost" => "F0B030", "Boost2" => "E04030", "SlowMotion" => "40A0F0",
+                "NoSteering" => "C050E0", "NoBrake" => "E06090", "NoEngine" => "808890", "Cruise" => "30C0C0", "Fragile" => "F07030", "Reset" => "40D060", _ => null,
+            }), Tint: "E0E0E0", Plane: true,
+            Labels: new()
+            {
+                ["Effect:Turbo2"] = "Turbo (red)", ["Effect:TurboRoulette"] = "Turbo roulette", ["Effect:Boost"] = "Reactor boost", ["Effect:Boost2"] = "Reactor boost (red)",
+                ["Effect:SlowMotion"] = "Slow motion", ["Effect:NoSteering"] = "No steering", ["Effect:NoBrake"] = "No brakes", ["Effect:NoEngine"] = "No engine",
+            },
+            Order: new() { ["Effect"] = ["Turbo", "Turbo2", "TurboRoulette", "Boost", "Boost2", "SlowMotion", "NoSteering", "NoBrake", "NoEngine", "Cruise", "Fragile", "Reset"] }),
+        // The sized gates, and the three the game had before them (one size each, named the other way round).
+        new("CarGate", "Car gate", Gates, @"^(?:GateGameplay(?<Car>Stadium|Snow|Rally|Desert)(?<Size>\d+)m|(?<Car>Snow|Rally|Desert)GateGameplay(?<Size>))$", ["Car", "Size"],
+            o => GateLook(o("Size").Length == 0 ? 32 : N(o("Size")), o("Car") switch { "Snow" => "A0D8FF", "Rally" => "C08040", "Desert" => "E0C060", _ => null }),
+            Tint: "E0E0E0", Plane: true,
+            Labels: new() { ["Size:"] = "Older gate" },
+            Order: new() { ["Car"] = ["Stadium", "Snow", "Rally", "Desert"], ["Size"] = ["4", "8", "16", "24", "32", ""] }),
+        new("StartGate", "Start gate", Gates, @"^GateStart(?<Shape>Center|Left|Right)(?<Size>\d+)m$", ["Shape", "Size"],
+            o => GateLook(N(o("Size"))), Tint: "20D040", Labels: GateShapes, Order: new() { ["Shape"] = ["Center", "Left", "Right"] }, Waypoint: Waypoint.Start, Plane: true),
+        new("CheckpointGate", "Checkpoint gate", Gates, @"^GateCheckpoint(?<Shape>Center|Left|Right)(?<Size>\d+)m(?:v2)?$", ["Shape", "Size"],
+            o => GateLook(N(o("Size"))), Tint: "2080FF", Labels: GateShapes, Order: new() { ["Shape"] = ["Center", "Left", "Right"] }, Waypoint: Waypoint.Checkpoint, Plane: true),
+        // Two makes of the finish: "GateFinishCenter8mv2" and "GateFinish8m".
+        new("FinishGate", "Finish gate", Gates, @"^GateFinish(?<Shape>|Center)(?<Size>\d+)m(?:v2)?$", ["Shape", "Size"],
+            o => GateLook(N(o("Size"))), Tint: "E02020", Labels: GateShapes, Order: new() { ["Shape"] = ["Center", ""] }, Waypoint: Waypoint.Finish, Plane: true),
+        new("MultilapGate", "Start / finish gate (laps)", Gates, @"^GateMultilap(?<Shape>Center|Left|Right)(?<Size>\d+)m$", ["Shape", "Size"],
+            o => GateLook(N(o("Size"))), Tint: "F0C020", Labels: GateShapes, Order: new() { ["Shape"] = ["Center", "Left", "Right"] }, Waypoint: Waypoint.StartFinish, Plane: true),
     ];
 
     private static readonly Lazy<(List<ItemFamily> Families, Dictionary<string, PlaceableItem> ByName)> Catalogue = new(Build);
@@ -288,7 +352,7 @@ public static partial class PlaceableItems
                 var look = rule.Look(key => m.Options[Array.IndexOf(rule.Axes, key)]);
                 var box = Measured.TryGetValue(m.Name, out var measured) ? Swept(measured, rule.Spin) : look.Box;
                 var item = new PlaceableItem(m.Name, family, m.Options, box, double.IsNaN(look.Ground) ? box.MinY : look.Ground, look.Shape, look.Tint ?? rule.Tint)
-                    { Turn = rule.Turn, Centred = rule.Centred, Snap = Snaps.GetValueOrDefault(m.Name) };
+                    { Turn = rule.Turn, Centred = rule.Centred, Snap = Snaps.GetValueOrDefault(m.Name), Waypoint = rule.Waypoint, Plane = rule.Plane };
                 family.Items.Add(item);
                 byName[m.Name] = item;
             }
@@ -390,6 +454,8 @@ public static partial class PlaceableItems
                     w.WriteString("tint", item.Tint);
                     if (item.Turn != 0) w.WriteNumber("turn", item.Turn);
                     if (item.Centred) w.WriteBoolean("centred", true);
+                    if (item.Waypoint != Waypoint.None) w.WriteString("waypoint", item.Waypoint.ToString());
+                    if (item.Plane) w.WriteBoolean("plane", true);
                     if (item.Shape is ItemStandIn.Cylinder or ItemStandIn.Sphere or ItemStandIn.HalfSphere or ItemStandIn.Cone) w.WriteBoolean("round", true);
                     // How it snaps to other items (the editor attaches items by it).
                     if (item.Snap is { } snap)

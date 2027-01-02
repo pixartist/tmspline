@@ -22,6 +22,10 @@ export interface CatalogItem {
   turn?: number;
   /** Placed by the middle of its box, not by its origin. */
   centred?: boolean;
+  /** Its model is mostly one of the game's see-through planes (a gate's): the editor draws that plane in the tint. */
+  plane?: boolean;
+  /** One of the game's race gates: what it is to the race (the export says so in the map). */
+  waypoint?: "Start" | "Checkpoint" | "Finish" | "StartFinish";
   /** As wide whichever way it faces. */
   round?: boolean;
   /** The steps of the game's snap grid for it: level and up, in meters (0: none). */
@@ -71,6 +75,12 @@ export function loadItemCatalog(): Promise<ItemCatalog> {
 
 /** The kind of a game item, or undefined: the catalogue is not there yet or has no such item. */
 export const itemFamily = (name: string | undefined): ItemFamily | undefined => catalog?.byName.get(name ?? DEFAULT_ITEM)?.family;
+
+/** The colour a game item's see-through plane is drawn in (a gate's), or undefined: it has none to draw. */
+export function itemPlane(name: string | undefined): number | undefined {
+  const item = catalog?.byName.get(name ?? DEFAULT_ITEM)?.item;
+  return item?.plane ? parseInt(item.tint, 16) : undefined;
+}
 
 /** A game item's name for people: its kind, e.g. "Turnstile". */
 export const itemLabel = (name: string | undefined): string => itemFamily(name)?.label ?? name ?? "Item";

@@ -195,7 +195,7 @@ export function createUi(editor: Editor, toolbar: HTMLElement, inspector: HTMLEl
   smoothStrengthSlider(toolbar);
   separator();
   const placeTitles: Record<TrackObjectKind, string> = {
-    Item: "Click the road or a game block to put one of the game's items there, the kind chosen beside this button: pillars, turnstiles, barriers, lights ... "
+    Item: "Click the road or a game block to put one of the game's items there, the kind chosen beside this button: pillars, turnstiles, barriers, lights, the game's gates ... "
       + "Press and drag to turn it to the cursor before it is placed; Q / E and Ctrl+wheel turn it too. (P)",
     Hole: "Click the road to cut a hole into it (H)",
     Gap: "Click the road to leave a gap there, e.g. for a jump",
@@ -1312,6 +1312,12 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
         + (entry?.family.onRoad === false
           ? "It may also stand beside the road: an offset past the road's edge puts it on the surface carried on flat. "
           : "It stays inside the driving surface and is not built in a gap. ")
+        + (entry?.item.waypoint
+          ? `It is one of the game's race gates and counts in the race as ${RACE_GATE_ROLE[entry.item.waypoint]}, beside the track's own gates `
+            + "(a map takes one start only). It keeps its own size and does not fit itself to the road. "
+          : entry?.family.group.startsWith("Gates")
+            ? "Driving through it gives the effect or switches the car, as in the game. It keeps its own size and does not fit itself to the road. "
+            : "")
         + (entry && editor.library?.itemMesh(entry.item.name)
           ? "The editor shows the game's model from your block library, as it stands at rest (Raise lifts or sinks it). "
           : "The editor shows a stand-in of its size and colour, not the game's model; how it sits is best checked in game "
@@ -1338,6 +1344,9 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
       + "Start, checkpoints and finish are gates you place on the road (Gate), or add them later in the game's editor.");
   }
 }
+
+/** What one of the game's race gate items is to the race, for the hint under a placed one. */
+const RACE_GATE_ROLE = { Start: "the map's start", Checkpoint: "a checkpoint", Finish: "a finish", StartFinish: "the start and finish of a lap race" } as const;
 
 /** The item last used of each kind (by the kind's key): choosing the kind again takes it up. */
 const lastItemOf = new Map<string, string>();

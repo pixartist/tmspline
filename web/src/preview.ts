@@ -83,7 +83,7 @@ async function main(): Promise<void> {
     if (asItems) {
       // An item: its model as the library has it, at its origin (the axis cross).
       const file = lib.itemMesh(row.name);
-      if (file) layer.group.add(new THREE.Mesh(await lib.geometry(file), lib.materialsOf("", undefined, color)));
+      if (file) layer.group.add(new THREE.Mesh(await lib.geometry(file), lib.itemMaterials(color, /Gate/.test(row.name) ? 0xf0d020 : undefined))); // (a gate's plane: in one colour here)
       else layer.group.add(new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshStandardMaterial({ color: 0x884444 })));
     } else {
       const pillars = pillarColumns([block], lib);

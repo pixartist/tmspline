@@ -40,6 +40,13 @@ const ICONS: Record<string, { color: string; draw: string }> = {
   InflatableMatSlope: { color: INFLATABLE, draw: '<path d="M3 19h18V8c-7 0-12.5 4.5-18 11z"/>' },
   InflatableMatToTube: { color: INFLATABLE, draw: '<path d="M7.5 8H5a1.5 1.5 0 0 0-1.5 1.5v5A1.5 1.5 0 0 0 5 16h2.5M16.5 8H19a1.5 1.5 0 0 1 1.5 1.5v5A1.5 1.5 0 0 1 19 16h-2.5"/><circle cx="12" cy="12" r="6"/>' },
   InflatableTube: { color: INFLATABLE, draw: '<ellipse cx="5.5" cy="12" rx="2.5" ry="5"/><path d="M5.5 7h13c1.4 0 2.5 2.2 2.5 5s-1.1 5-2.5 5h-13M11.5 7c1.3 1.5 1.3 8.5 0 10M16 7c1.3 1.5 1.3 8.5 0 10"/>' },
+  // ---- Gates (the game's): a gate with what it is for inside
+  EffectGate: { color: "#f0c020", draw: '<path d="M4 21V5.5h16V21"/><path d="M13.2 8.5l-3.7 5.2h4.2l-2.2 4.8"/>' },
+  CarGate: { color: "#f2f2f2", draw: '<path d="M4 21V5.5h16V21"/><path d="M7.5 17.5v-3l1.6-3.2h5.8l1.6 3.2v3zM7.5 14.5h9"/>' },
+  StartGate: { color: "#20d040", draw: '<path d="M4 21V5.5h16V21"/><path d="M10 9.5l6 3.7-6 3.7z"/>' },
+  CheckpointGate: { color: "#4c9cff", draw: '<path d="M4 21V5.5h16V21"/><path d="M8 13.5l3 3 5-6.5"/>' },
+  FinishGate: { color: RED, draw: '<path d="M4 21V5.5h16V21"/><path d="M8.5 9.5h7v7h-7zM12 9.5v7M8.5 13h7"/>' },
+  MultilapGate: { color: "#f0c020", draw: '<path d="M4 21V5.5h16V21"/><path d="M15.6 11.2a4 4 0 1 0 .4 3.3M16.2 8.6v2.8h-2.8"/>' },
 };
 /** A kind without a drawing of its own (one added to the catalogue later): a plain box. */
 const PLAIN = { color: GREY, draw: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>' };

@@ -153,6 +153,10 @@ Controls:
   the map: the game counts a group as one checkpoint, and green bars join its gates in the editor), with **Laps** in the
   map settings. Nothing is placed automatically: without waypoints the map gets no gates (add them in the game's editor).
   Files from before maps had several tracks get their old automatic start and finish as explicit waypoints.
+- The game's gate items can be placed as items too (**Item**, under "Gates (the game's)"): its effect gates and car
+  gates in their five widths, and its start, checkpoint, finish and multilap gates. They keep their own size and work as
+  in the game; the race's gates count in the race beside the track's own (a map takes one start only, and a multilap
+  gate makes the map a lap race).
 - A map can hold several tracks (**New track** or `T`), e.g. pieces of a route the car jumps between. The other tracks'
   points are grey; clicking one, or their road, makes that track the one being edited.
 - **Blocks** (`B`) places vanilla game blocks on the 32 m map grid: pick one from the searchable list, click the map

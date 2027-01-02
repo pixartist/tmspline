@@ -127,6 +127,8 @@ const UNTEXTURED = /^(Collision|Trigger|Invisible|Shadow|Occ)|FX|BordersOff/i;
  * their texture. Drawn as a glow of that colour.
  */
 const SELF_LIT = /^Light(Shape|Tube)/;
+/** The game's see-through planes of its gates (TriggerFXTurbo, TriggerFXGateGameplay, RaceTriggerFXCheckpoint ...). */
+const GATE_PLANE = /TriggerFX/;
 const GLOW: Record<ItemColor, number> = { Default: 0xfff2b0, White: 0xf2f2f2, Green: 0x3fc46e, Blue: 0x2e8fd6, Red: 0xe0393e, Black: 0x26272b };
 const glowMaterials = new Map<ItemColor, THREE.Material>();
 function glowMaterial(color: ItemColor): THREE.Material {
@@ -341,13 +343,34 @@ export class VanillaLibrary {
     return list;
   }
 
-  private readonly ghosts = new Map<ItemColor, THREE.Material[]>();
+  private readonly itemLists = new Map<string, THREE.Material[]>();
 
-  /** The materials of an item in a colour (as materialsOf), seen through: for the ghost of an item about to be placed. */
-  ghostMaterials(color: ItemColor): THREE.Material[] {
-    let list = this.ghosts.get(color);
+  /**
+   * The materials of an item's model in a colour (as materialsOf). With `plane` (a colour), the game's see-through
+   * planes (a gate's effect or race plane, left out on blocks) are drawn in it: a gate item is little else, a beam
+   * with its plane hanging under it.
+   */
+  itemMaterials(color: ItemColor, plane?: number): THREE.Material[] {
+    const base = this.materialsOf("", undefined, color);
+    if (plane === undefined) return base;
+    const key = `${color}|${plane}`;
+    let list = this.itemLists.get(key);
     if (!list) {
-      list = this.materialsOf("", undefined, color).map((m) => {
+      const seeThrough = new THREE.MeshBasicMaterial({ color: plane, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false });
+      list = base.map((m, i) => (GATE_PLANE.test(this.index.materials[i]) ? seeThrough : m));
+      this.itemLists.set(key, list);
+    }
+    return list;
+  }
+
+  private readonly ghosts = new Map<string, THREE.Material[]>();
+
+  /** The materials of an item (as itemMaterials), seen through: for the ghost of an item about to be placed. */
+  ghostMaterials(color: ItemColor, plane?: number): THREE.Material[] {
+    const key = `${color}|${plane ?? ""}`;
+    let list = this.ghosts.get(key);
+    if (!list) {
+      list = this.itemMaterials(color, plane).map((m) => {
         if (!m.visible) return m;
         const ghost = m.clone();
         // (A clone does not take these along: the projected textures need them.)
@@ -357,7 +380,7 @@ export class VanillaLibrary {
         ghost.opacity = m.opacity * GHOST_OPACITY;
         return ghost;
       });
-      this.ghosts.set(color, list);
+      this.ghosts.set(key, list);
     }
     return list;
   }

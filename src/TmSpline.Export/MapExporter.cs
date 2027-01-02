@@ -234,6 +234,7 @@ public static class MapExporter
         // "SpringTreeTall", author Nadeo, collection stored as the NUMBER 26 (Stadium2020; the string form is not found:
         // "Missing items"), the cell it stands in as BlockUnitCoord (x/32, y/8 + 8, z/32); the position is the item's base,
         // yaw in radians).
+        var lapGate = false;
         foreach (var item in options.Items)
         {
             var at = origin + item.Position;
@@ -247,6 +248,13 @@ public static class MapExporter
                 new Vec3((float)(item.Yaw * Math.PI / 180), (float)(item.Pitch * Math.PI / 180), (float)(item.Roll * Math.PI / 180)), Vec3.Zero);
             if (item.Color != ItemColor.Default)
                 placed.Color = (DifficultyColor)(int)item.Color;
+            // The game's start, checkpoint, finish and multilap gate items: the map says on each what it is to the race
+            // (as the game's editor saves them; without it the gate is only a look).
+            if (PlaceableItems.Find(item.Name) is { Waypoint: not Waypoint.None } gate)
+            {
+                placed.WaypointSpecialProperty = WaypointProperty(WaypointTag(gate.Waypoint)!);
+                lapGate |= gate.Waypoint == Waypoint.StartFinish;
+            }
             if (!stadium)
             {
                 // Which of the name's plants: one of its variants, by the place (the same on every export).
@@ -262,8 +270,8 @@ public static class MapExporter
 
         FitHeight(map, log);
 
-        // Multilap: a start/finish gate makes it a lap race.
-        var laps = items.Any(i => i.Waypoint == Waypoint.StartFinish);
+        // Multilap: a start/finish gate (ours, or one of the game's gate items) makes it a lap race.
+        var laps = lapGate || items.Any(i => i.Waypoint == Waypoint.StartFinish);
         map.IsLapRace = laps;
         map.NbLaps = laps ? Math.Clamp(options.Laps, 1, 99) : 3;
 

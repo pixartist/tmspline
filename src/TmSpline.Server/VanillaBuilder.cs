@@ -164,10 +164,11 @@ public sealed class VanillaBuilder
                 if (File.Exists(path)) all = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path)) ?? all;
             }
             catch (System.Text.Json.JsonException) { /* written anew */ }
-            foreach (var (name, file) in files)
+            // (Also the answers kept from before: a list written by an earlier version may have the copy marks.)
+            foreach (var (name, file) in all.Concat(files).ToList())
             {
                 // Only the catalogue's items, and only files of the game's own data (no way out of the extract folder).
-                var clean = file.Replace('\\', '/');
+                var clean = GameFile(file);
                 if (!known.Contains(name) || !clean.StartsWith("GameData/", StringComparison.OrdinalIgnoreCase) || clean.Split('/').Contains("..")) continue;
                 all[name] = clean;
             }
@@ -175,6 +176,13 @@ public sealed class VanillaBuilder
             return all.Count;
         }
     }
+
+    /// <summary>
+    /// A game file's path as the plugin gave it, as the file's own: forward slashes, and without the mark the game can
+    /// put behind a loaded file's name ("Special16m.Prefab.Gbx?2814": seen on the gate items' prefabs, which several
+    /// items share, while other items of the same prefab came without it). The file in the game's data has no mark.
+    /// </summary>
+    public static string GameFile(string file) => System.Text.RegularExpressions.Regex.Replace(file.Replace('\\', '/'), @"\?\d+$", "");
 
     /// <summary>A list VanillaLib wrote (files it did not find, or paths it guessed), as game paths below the extract folder.</summary>
     private List<string> ReadPaths(string name)

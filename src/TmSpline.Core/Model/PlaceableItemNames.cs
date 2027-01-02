@@ -4,8 +4,9 @@ public static partial class PlaceableItems
 {
     /// <summary>
     /// The game's items a track object can be, by the names the game saves them under (Stadium collection, author
-    /// Nadeo): every item of the owner's "Placable Items Demo" map (2026-12-29, read with tools/Inspect --itemlist), and
-    /// the round obstacle pillars (placed pillars since 0.3). The catalogue's kinds and options come from these names
+    /// Nadeo): every item of the owner's "Placable Items Demo" map (2026-12-29, read with tools/Inspect --itemlist) and
+    /// of the owner's "Gates" map (2027-01-02: the game's gate items, not its gate blocks), and the round obstacle
+    /// pillars (placed pillars since 0.3). The catalogue's kinds and options come from these names
     /// (see <see cref="Rules"/>): a name no rule knows is not offered.
     /// </summary>
     private static readonly string[] Names =
@@ -93,5 +94,36 @@ public static partial class PlaceableItems
         "ShowRigStraight8m", "ShowRigVertical8m", "SnowBarrier", "TrackBarrier4m",
         "TrackBarrier4mB", "TrackBarrier4mC", "TunnelSupportArch16m", "TunnelSupportArch8m",
         "TunnelSupportArchCenter",
+        // The gates (the owner's "Gates" map, 2027-01-02).
+        "GateCheckpointLeft8m", "GateCheckpointLeft16m", "GateCheckpointLeft32m", "GateCheckpointCenter8mv2",
+        "GateCheckpointCenter16mv2", "GateCheckpointCenter24m", "GateCheckpointCenter32mv2", "GateCheckpointRight8m",
+        "GateCheckpointRight16m", "GateCheckpointRight32m", "GateStartLeft8m", "GateStartLeft16m",
+        "GateStartLeft32m", "GateStartCenter8m", "GateStartCenter16m", "GateStartCenter32m",
+        "GateStartRight8m", "GateStartRight16m", "GateStartRight32m", "GateFinish8m",
+        "GateFinish16m", "GateFinish32m", "GateFinishCenter8mv2", "GateFinishCenter16mv2",
+        "GateFinishCenter32mv2", "GateMultilapLeft8m", "GateMultilapLeft16m", "GateMultilapLeft32m",
+        "GateMultilapCenter8m", "GateMultilapCenter16m", "GateMultilapCenter32m", "GateMultilapRight8m",
+        "GateMultilapRight16m", "GateMultilapRight32m", "GateSpecial4mTurbo", "GateSpecial8mTurbo",
+        "GateSpecial16mTurbo", "GateSpecial24mTurbo", "GateSpecial32mTurbo", "GateSpecial4mTurbo2",
+        "GateSpecial8mTurbo2", "GateSpecial16mTurbo2", "GateSpecial24mTurbo2", "GateSpecial32mTurbo2",
+        "GateSpecial4mTurboRoulette", "GateSpecial8mTurboRoulette", "GateSpecial16mTurboRoulette", "GateSpecial24mTurboRoulette",
+        "GateSpecial32mTurboRoulette", "GateSpecial4mBoost", "GateSpecial8mBoost", "GateSpecial16mBoost",
+        "GateSpecial24mBoost", "GateSpecial32mBoost", "GateSpecial4mBoost2", "GateSpecial8mBoost2",
+        "GateSpecial16mBoost2", "GateSpecial24mBoost2", "GateSpecial32mBoost2", "GateSpecial4mCruise",
+        "GateSpecial8mCruise", "GateSpecial16mCruise", "GateSpecial24mCruise", "GateSpecial32mCruise",
+        "GateSpecial4mNoBrake", "GateSpecial8mNoBrake", "GateSpecial16mNoBrake", "GateSpecial24mNoBrake",
+        "GateSpecial32mNoBrake", "GateSpecial4mNoEngine", "GateSpecial8mNoEngine", "GateSpecial16mNoEngine",
+        "GateSpecial24mNoEngine", "GateSpecial32mNoEngine", "GateSpecial4mNoSteering", "GateSpecial8mNoSteering",
+        "GateSpecial16mNoSteering", "GateSpecial24mNoSteering", "GateSpecial32mNoSteering", "GateSpecial4mSlowMotion",
+        "GateSpecial8mSlowMotion", "GateSpecial16mSlowMotion", "GateSpecial24mSlowMotion", "GateSpecial32mSlowMotion",
+        "GateSpecial4mFragile", "GateSpecial8mFragile", "GateSpecial16mFragile", "GateSpecial24mFragile",
+        "GateSpecial32mFragile", "GateSpecial4mReset", "GateSpecial8mReset", "GateSpecial16mReset",
+        "GateSpecial24mReset", "GateSpecial32mReset", "GateGameplayStadium4m", "GateGameplayStadium8m",
+        "GateGameplayStadium16m", "GateGameplayStadium24m", "GateGameplayStadium32m", "SnowGateGameplay",
+        "GateGameplaySnow4m", "GateGameplaySnow8m", "GateGameplaySnow16m", "GateGameplaySnow24m",
+        "GateGameplaySnow32m", "RallyGateGameplay", "GateGameplayRally4m", "GateGameplayRally8m",
+        "GateGameplayRally16m", "GateGameplayRally24m", "GateGameplayRally32m", "DesertGateGameplay",
+        "GateGameplayDesert4m", "GateGameplayDesert8m", "GateGameplayDesert16m", "GateGameplayDesert24m",
+        "GateGameplayDesert32m",
     ];
 }

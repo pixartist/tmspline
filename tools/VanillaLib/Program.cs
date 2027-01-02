@@ -334,8 +334,11 @@ static Dictionary<string, string> ItemFiles(string path)
 {
     try
     {
+        // (Without the mark the game puts behind the name of a copy of a loaded file, "X.Prefab.Gbx?2814": see the
+        // server's VanillaBuilder.GameFile, which takes it off; a list written before that may still have it.)
         return File.Exists(path)
-            ? JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path)) ?? new()
+            ? (JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path)) ?? new())
+                .ToDictionary(e => e.Key, e => System.Text.RegularExpressions.Regex.Replace(e.Value, @"\?\d+$", ""))
             : new();
     }
     catch (JsonException) { return new(); }
