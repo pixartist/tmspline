@@ -480,6 +480,11 @@ export interface VanillaBlock {
 
 export const BLOCK_CELL = 32;
 export const BLOCK_LEVEL = 8;
+/**
+ * The highest level of a block on the game's grid: the game's map has no rows above it (at most 255 of 8 m, the ground
+ * at row 9). A block above it is exported as a free block at the same place, and has no columns under it.
+ */
+export const GRID_TOP_LEVEL = 240;
 
 /**
  * Wraps a bank angle into (-180°, 180°]. Between two points the road rolls the shorter way round, so a corkscrew is

@@ -163,6 +163,8 @@ Controls:
   to place it (`R` rotates, `PgUp`/`PgDn` changes the 8 m level, `Esc` ends), drag the selected block by cells, `Del`
   removes it. They go into the map as the game's own blocks, by name, so they do not count towards the 5 MB item
   limit. With a local block library (below) the editor shows their real meshes, otherwise boxes of their size.
+  Blocks go up to 8000 m; above level 240 (1920 m) the game's grid has no rows, so such a block has no columns under
+  it and goes into the map as a free block at the same place.
   `Tab` switches to free placement (the game's free block mode): the block stands on whatever is under the cursor, at any
   position, `R` turns it 15°, pitch and roll are in the inspector. `Tab` on a selected block converts it in place.
 - **Outside the grid:** track points, free blocks and items may go up to 2 km beyond the map's 48 × 48 grid

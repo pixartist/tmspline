@@ -55,7 +55,7 @@ function restoreScenery(saved: Record<string, unknown>): void {
   t.seed = whole(own.seed, 0, 999999, 0);
 }
 import {
-  appendPoint, BORDER_CHOICES, borderChoice, setBorderChoice, type BorderChoice, CUT_PROFILES, type CutProfile, FILL_PROFILES, type FillProfile, MAP_ENVIRONMENTS, TERRAIN_QUALITIES, type MapEnvironment, type TerrainQuality, BORDER_MATERIALS, UNDERSIDE_MATERIALS, type UndersideMaterial, clampShape, DEFAULT_GATE_HEIGHT, BUMP_PATTERNS, ROAD_SIGNS, ROAD_SIGN_LABELS, SIGN_SIDES, cloneMap, DIRECTIONAL_EFFECTS, EFFECT_LABELS, smoothPoints, wrapBank, deletePoint, EFFECT_SURFACES, EFFECTS, newMap, parseMap, SHAPE_PRESETS, SURFACES, syncSegments,
+  appendPoint, GRID_TOP_LEVEL, BORDER_CHOICES, borderChoice, setBorderChoice, type BorderChoice, CUT_PROFILES, type CutProfile, FILL_PROFILES, type FillProfile, MAP_ENVIRONMENTS, TERRAIN_QUALITIES, type MapEnvironment, type TerrainQuality, BORDER_MATERIALS, UNDERSIDE_MATERIALS, type UndersideMaterial, clampShape, DEFAULT_GATE_HEIGHT, BUMP_PATTERNS, ROAD_SIGNS, ROAD_SIGN_LABELS, SIGN_SIDES, cloneMap, DIRECTIONAL_EFFECTS, EFFECT_LABELS, smoothPoints, wrapBank, deletePoint, EFFECT_SURFACES, EFFECTS, newMap, parseMap, SHAPE_PRESETS, SURFACES, syncSegments,
   GATE_HEIGHT, GATE_RING_HEIGHT, GATES, gateLook, type GateLook, ITEM_COLORS, OBJECT_KINDS, OBJECT_SHAPES, type ItemColor, type BorderMaterial, type BumpPattern, type RoadSignKind, type SignSide, type Effect, type ObjectShape, type Surface, type Track, type TrackMap, type TrackObject, type TrackObjectKind, type TrackPoint,
 } from "./track";
 
@@ -1049,13 +1049,16 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
     } else {
       numberField(root, "Cell X", () => b().x, (v) => set("X", (x) => (x.x = Math.round(v))), 1);
       numberField(root, "Cell Z", () => b().z, (v) => set("Z", (x) => (x.z = Math.round(v))), 1);
-      numberField(root, "Level", () => b().y, (v) => set("Y", (x) => (x.y = Math.max(0, Math.min(MAX_BLOCK_LEVEL, Math.round(v))))), 1);
-      if (!b().pillar)
-        checkbox(root, "Pillars", () => b().pillars !== false, (v) => set("Pillars", (x) => {
+      numberField(root, "Level", () => b().y, (v) => set("Y", (x) => (x.y = Math.max(0, Math.min(x.pillar ? GRID_TOP_LEVEL : MAX_BLOCK_LEVEL, Math.round(v))))), 1);
+      if (!b().pillar) {
+        checkbox(root, "Pillars", () => b().pillars !== false && b().y <= GRID_TOP_LEVEL, (v) => set("Pillars", (x) => {
           if (v) delete x.pillars;
           else x.pillars = false;
-        }), b().y === 0);
-      else
+        }), b().y === 0 || b().y > GRID_TOP_LEVEL);
+        if (b().y > GRID_TOP_LEVEL)
+          hint(root, `Above level ${GRID_TOP_LEVEL} (${GRID_TOP_LEVEL * 8} m) the game's map has no rows: the block is exported as a free block at this place, `
+            + "and has no columns under it.");
+      } else
         hint(root, "A column piece placed by hand: exported with the game's pillar flag (level 0 as the ground piece). "
           + "Automatic columns of blocks above stop on top of it.");
       selectField(root, "Direction", DIRECTIONS, () => DIRECTIONS[b().dir], (v) => set("Dir", (x) => (x.dir = DIRECTIONS.indexOf(v as typeof DIRECTIONS[number]))));

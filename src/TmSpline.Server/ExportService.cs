@@ -351,7 +351,7 @@ public sealed partial class ExportService
                 || bp[1] is < -16 or > MaxHeight || !double.IsFinite(block.Yaw + block.Pitch + block.Roll)))
                 throw new ExportRejectedException($"Free block {block.Name} is outside the map{Where(block.Position)}");
             if (!block.Free && (Math.Abs(block.X) > 24 || Math.Abs(block.Z) > 24 || block.Y is < 0 or > MaxBlockLevel))
-                throw new ExportRejectedException($"Block {block.Name} is outside the map");
+                throw new ExportRejectedException($"Block {block.Name} is outside the map (cell {block.X}, {block.Z}, level {block.Y}; the game's grid is 24 cells each way and {MaxBlockLevel} levels high)");
         }
         var vanillaItems = dto.Items ?? new();
         if (vanillaItems.Count > MaxItems)

@@ -214,7 +214,8 @@ public static class MapExporter
                 continue;
             }
             var coord = new Int3(block.X + map.Size.X / 2, block.Y + groundBlockY, block.Z + map.Size.Z / 2);
-            if (coord.X < 0 || coord.Z < 0 || coord.X >= map.Size.X || coord.Z >= map.Size.Z)
+            // (Above the map's highest row there is no place for a grid block: the editor sends those as free blocks.)
+            if (coord.X < 0 || coord.Z < 0 || coord.X >= map.Size.X || coord.Z >= map.Size.Z || coord.Y < 0 || coord.Y >= MaxMapRows)
             {
                 log?.Invoke($"Skipped block {block.Name} outside the map at {coord}");
                 continue;

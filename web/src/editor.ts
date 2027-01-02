@@ -13,7 +13,7 @@ import { attachItem, type Attachment } from "./attach";
 import { generateTerrain, terrainPieces, type TerrainDebug } from "./terrain";
 import { buildTerrainGrid, meshHeightAt, plantOnTerrain, terrainHeight } from "./ownTerrain";
 import {
-  add, appendPoint, deletePoint, GATES, ITEM_COLORS, gateLook, gatePanel, bezierAt, BLOCK_CELL, BLOCK_LEVEL, closestOnSegment, MAP_HALF_EXTENT, WORLD_HALF_EXTENT, newObject, newTrack, segmentBezier, splitSegment, wrapBank, normalize, setHandle, sub, syncSegments,
+  add, appendPoint, deletePoint, GATES, ITEM_COLORS, gateLook, gatePanel, bezierAt, BLOCK_CELL, BLOCK_LEVEL, GRID_TOP_LEVEL, closestOnSegment, MAP_HALF_EXTENT, WORLD_HALF_EXTENT, newObject, newTrack, segmentBezier, splitSegment, wrapBank, normalize, setHandle, sub, syncSegments,
   type ItemColor, type TerrainGrid, type TerrainSurface, type Track, type TrackMap, type TrackObject, type TrackObjectKind, type TrackPoint, type Vec3, type VanillaBlock, type VanillaItem,
 } from "./track";
 
@@ -251,8 +251,11 @@ const VIEW_TOP = 2000;
  * points sit there, so the spline road meets blocks flush.
  */
 const ROAD_SURFACE = 2;
-/** Highest level of a grid block above the ground (the exported map grows to fit, up to 255 rows of 8 m; the ground is row 9). */
-export const MAX_BLOCK_LEVEL = 240;
+/**
+ * Highest level of a block above the ground: as high as roads go. Up to GRID_TOP_LEVEL it is a block on the game's grid
+ * (the exported map grows to fit); above that it is exported as a free block at the same place, without columns.
+ */
+export const MAX_BLOCK_LEVEL = Y_MAX / BLOCK_LEVEL;
 /** The water's surface in each environment with water, in the editor's heights (measured in game; MapExporter.WaterSurface in the core). Height 0 is one of the game's block levels. */
 const WATER_SURFACE: Record<string, number> = { BlueBay: -1, GreenCoast: -0.8, RedIsland: -0.3, WhiteShore: -1 };
 const DIRECTION_NAMES = ["North", "East", "South", "West"];
@@ -1196,7 +1199,7 @@ export class Editor {
     const place = this.blockPlace;
     if (place) {
       if (place.free) place.lift = clamp(place.lift + step * this.freeLiftStep, -BLOCK_LEVEL, Y_MAX);
-      else place.level = clamp(place.level + step, 0, MAX_BLOCK_LEVEL);
+      else place.level = clamp(place.level + step, 0, this.library?.isPillar(place.name) ? GRID_TOP_LEVEL : MAX_BLOCK_LEVEL);
       this.refreshBlockPreview();
       this.onChange();
       return true;
@@ -1207,7 +1210,7 @@ export class Editor {
       for (const i of selected) {
         const b = blocks[i];
         if (b.free && b.position) b.position = [b.position[0], clamp(b.position[1] + step * this.freeLiftStep, Y_MIN, Y_MAX), b.position[2]];
-        else b.y = clamp(b.y + step, 0, MAX_BLOCK_LEVEL);
+        else b.y = clamp(b.y + step, 0, b.pillar ? GRID_TOP_LEVEL : MAX_BLOCK_LEVEL);
       }
     }, `blockLevel:${selected.join(",")}`);
     // Raised while being dragged (button held, PgUp / PgDn): the drag goes on from the new height, not the one it started at.
@@ -2146,12 +2149,14 @@ export class Editor {
   /**
    * The map as it is exported: with the columns under air blocks as pillar blocks (computed here, from the local block
    * library; without one there are no columns). Ground blocks with a "column below" version get the game's flag for it,
-   * as the preview shows them (a slope's pillar sides; otherwise the game leaves them open, floating).
+   * as the preview shows them (a slope's pillar sides; otherwise the game leaves them open, floating). Blocks above the
+   * game's grid (GRID_TOP_LEVEL) go as free blocks at the same place: the game's map has no rows for them.
    */
   exportMap(): TrackMap {
     const lib = this.library;
     const blocks = this.map.blocks.map((b) =>
-      !b.free && !b.pillar && b.y === 0 && lib?.hasGroundAdapter(b.name) ? { ...b, extraFlags: GROUND_ADAPTER_FLAG } : b);
+      !b.free && !b.pillar && b.y > GRID_TOP_LEVEL && lib ? this.convertBlock(b)
+        : !b.free && !b.pillar && b.y === 0 && lib?.hasGroundAdapter(b.name) ? { ...b, extraFlags: GROUND_ADAPTER_FLAG } : b);
     return { ...this.map, blocks: [...blocks, ...this.columns()] };
   }
 
@@ -2377,7 +2382,7 @@ export class Editor {
     block.z = this.clampCell(Math.round(hit.z / BLOCK_CELL - fz / 2), fz);
     this.blockTarget = block;
     this.blocks.setGhost(block);
-    this.showLabel(e, `${place.name} · ${DIRECTION_NAMES[place.dir]} · level ${place.level} — click to place, R rotate, PgUp/PgDn or Ctrl+wheel level, Tab free, Esc done`);
+    this.showLabel(e, `${place.name} · ${DIRECTION_NAMES[place.dir]} · level ${place.level}${place.level > GRID_TOP_LEVEL ? " (above the game's grid: a free block in the game, no columns)" : ""} — click to place, R rotate, PgUp/PgDn or Ctrl+wheel level, Tab free, Esc done`);
   }
 
   /**
@@ -2429,7 +2434,7 @@ export class Editor {
   private syncViewRange(): void {
     let top = this.camera.position.y;
     for (const t of this.map.tracks) for (const p of t.points) top = Math.max(top, p.position[1]);
-    for (const b of this.map.blocks) if (b.free && b.position) top = Math.max(top, b.position[1]);
+    for (const b of this.map.blocks) top = Math.max(top, b.free && b.position ? b.position[1] : b.y * BLOCK_LEVEL);
     // (In quarter steps, so flying up does not set the camera up again every frame.)
     const range = Math.max(1, Math.ceil((4 * top) / VIEW_TOP) / 4);
     if (range === this.viewRange) return;
@@ -3687,7 +3692,7 @@ export class Editor {
       }
     }
     // The largest step (towards the cursor) that keeps every block inside the map: free blocks may leave the grid.
-    const half = WORLD_HALF_EXTENT, top = MAX_BLOCK_LEVEL * BLOCK_LEVEL;
+    const half = WORLD_HALF_EXTENT;
     let [minX, maxX, minY, maxY, minZ, maxZ] = [-Infinity, Infinity, -Infinity, Infinity, -Infinity, Infinity];
     for (const m of moving) {
       if (m.position) {
@@ -3696,6 +3701,8 @@ export class Editor {
         [minZ, maxZ] = [Math.max(minZ, -half - m.position[2]), Math.min(maxZ, half - m.position[2])];
       } else {
         const [fx, , fz] = this.blockFootprint(this.map.blocks[m.index]);
+        // (Column pieces placed by hand stay on the game's grid.)
+        const top = (this.map.blocks[m.index].pillar ? GRID_TOP_LEVEL : MAX_BLOCK_LEVEL) * BLOCK_LEVEL;
         [minX, maxX] = [Math.max(minX, -half - m.x * BLOCK_CELL), Math.min(maxX, half - (m.x + fx) * BLOCK_CELL)];
         [minY, maxY] = [Math.max(minY, -m.y * BLOCK_LEVEL), Math.min(maxY, top - m.y * BLOCK_LEVEL)];
         [minZ, maxZ] = [Math.max(minZ, -half - m.z * BLOCK_CELL), Math.min(maxZ, half - (m.z + fz) * BLOCK_CELL)];

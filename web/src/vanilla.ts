@@ -5,7 +5,7 @@ import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from "three-
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
-import { BLOCK_CELL, BLOCK_LEVEL, ITEM_COLORS, type ItemColor, type VanillaBlock } from "./track";
+import { BLOCK_CELL, BLOCK_LEVEL, GRID_TOP_LEVEL, ITEM_COLORS, type ItemColor, type VanillaBlock } from "./track";
 
 /**
  * Vanilla block meshes for the preview. They are the game's own assets, converted locally by tools/VanillaLib from
@@ -733,7 +733,8 @@ export function pillarColumns(blocks: VanillaBlock[], lib: VanillaLibrary | null
   const columns: VanillaBlock[] = [];
   const placed = new Set<string>();
   for (const b of blocks) {
-    if (b.free || b.y === 0 || b.pillars === false || b.pillar) continue;
+    // (Above the game's grid a block is a free block in the game, and those have no columns.)
+    if (b.free || b.y === 0 || b.y > GRID_TOP_LEVEL || b.pillars === false || b.pillar) continue;
     const m = blockMatrix(b, blockSize(lib, b));
     for (const p of lib.variant(b.name, false)?.pillars ?? []) {
       // The pillar sits in the block's own grid (offset, turned by its direction), which the block's matrix turns again.
