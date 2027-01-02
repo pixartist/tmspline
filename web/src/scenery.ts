@@ -370,7 +370,7 @@ function gridCells(): string[] {
 
 /**
  * The highest level land may reach: the game's limit for blocks (the export refuses grid blocks above it, and free
- * blocks above 1960 m), so land rising away from a track high up levels off there.
+ * blocks above 8000 m), so land rising away from a track high up levels off there.
  */
 export const TOP_LEVEL = 240;
 

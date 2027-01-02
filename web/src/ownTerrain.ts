@@ -55,7 +55,7 @@ const CELL = 4;
 const BLEND = 32;
 /** Land lower than the stadium's ground lies this deep, under it, metres. */
 const SUNK = -2;
-/** Land stays below this, metres (the export takes up to 1960). */
+/** Land stays below this, metres (the export takes land up to 1960; roads may go higher). */
 const MAX_LAND = 1950;
 /** Under water the land goes down to this, metres. */
 const MIN_LAND = -64;

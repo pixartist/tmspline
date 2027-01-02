@@ -307,14 +307,17 @@ public sealed partial class ExportService
 
     /// <summary>Most tracks one map may have.</summary>
     private const int MaxTracks = 64;
-    /// <summary>Highest point of anything in meters above the ground, and highest block level: the map grows up to its
-    /// largest size (MapExporter.MaxMapRows: 255 rows of 8 m, the ground at row 9) and keeps some room above.</summary>
     /// <summary>" at x, y, z m (limits ...)" for refusal messages, so the user can find the piece.</summary>
     private static string Where(double[]? p) => p is { Length: 3 }
         ? $" (at {p[0]:0}, {p[1]:0}, {p[2]:0} m; the limits are {MaxOffset:0} m from the centre and -16 to {MaxHeight:0} m high)"
         : "";
 
-    private const double MaxHeight = 1960;
+    /// <summary>Highest point of a road, a free block or an item, metres above the ground. They may stand above the map's
+    /// box (MapExporter.MaxMapRows: 255 rows of 8 m, the ground at row 9), as they may beside it (a road at 8 km drives in the game); only grid blocks need
+    /// a place in it (MaxBlockLevel).</summary>
+    private const double MaxHeight = 8000;
+    /// <summary>Highest land, metres above the ground (the editor keeps it below this).</summary>
+    private const double MaxLandHeight = 1960;
     /// <summary>The land may lie this deep: in the environments with water it goes on under the surface (the editor makes it down to -64 m; the check leaves room).</summary>
     private const double MinTerrainHeight = -1024;
     /// <summary>Most vertices of an own terrain grid (4 m cells: 32 km² or so).</summary>
@@ -401,15 +404,15 @@ public sealed partial class ExportService
         {
             if (terrain.Columns < 2 || terrain.Rows < 2 || (long)terrain.Columns * terrain.Rows > MaxTerrainVertices || terrain.Heights.Length != terrain.Columns * terrain.Rows)
                 throw new ExportRejectedException($"The terrain grid must have 2 to {MaxTerrainVertices} vertices, one height each");
-            if (!double.IsFinite(terrain.Cell) || terrain.Cell < 4 || terrain.Cell > 64 || !double.IsFinite(terrain.Skirt) || terrain.Skirt < 0 || terrain.Skirt > MaxHeight + 16)
-                throw new ExportRejectedException($"The terrain's cells must be 4 to 64 m, its skirt 0 to {MaxHeight + 16:0} m");
+            if (!double.IsFinite(terrain.Cell) || terrain.Cell < 4 || terrain.Cell > 64 || !double.IsFinite(terrain.Skirt) || terrain.Skirt < 0 || terrain.Skirt > MaxLandHeight + 16)
+                throw new ExportRejectedException($"The terrain's cells must be 4 to 64 m, its skirt 0 to {MaxLandHeight + 16:0} m");
             if (!double.IsFinite(terrain.X0) || !double.IsFinite(terrain.Z0) || Math.Abs(terrain.X0) > MaxOffset + 512 || Math.Abs(terrain.Z0) > MaxOffset + 512
                 || Math.Abs(terrain.X0 + terrain.Cell * (terrain.Columns - 1)) > MaxOffset + 512 || Math.Abs(terrain.Z0 + terrain.Cell * (terrain.Rows - 1)) > MaxOffset + 512)
                 throw new ExportRejectedException($"The terrain must stay within {MaxOffset} m of the map's centre");
             if (terrain.RockAngle is { } rockAngle && (!double.IsFinite(rockAngle) || rockAngle < 0 || rockAngle > 90))
                 throw new ExportRejectedException("The terrain's rock angle must be 0 to 90°");
-            if (terrain.Heights.Any(h => h is { } v && (!double.IsFinite(v) || v < MinTerrainHeight || v > MaxHeight)))
-                throw new ExportRejectedException($"Terrain heights must be between {MinTerrainHeight:0} and {MaxHeight:0} m");
+            if (terrain.Heights.Any(h => h is { } v && (!double.IsFinite(v) || v < MinTerrainHeight || v > MaxLandHeight)))
+                throw new ExportRejectedException($"Terrain heights must be between {MinTerrainHeight:0} and {MaxLandHeight:0} m");
         }
 
         var map = TrackJson.ToMap(dto);

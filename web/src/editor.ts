@@ -236,14 +236,22 @@ export interface TerrainPaint {
 /** Land lower than the stadium's ground lies this deep (ownTerrain's SUNK). */
 const SUNK_LAND = -2;
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
-/** Height range of track points and free blocks, meters above the ground (the export server's limit; the exported map grows to fit). */
-const Y_MIN = -8, Y_MAX = 1960;
+/**
+ * Height range of track points and free blocks, meters above the ground (the export server's limit). Roads and free
+ * blocks may stand above the game's map box (at most 255 rows of 8 m, 1968 m above the ground), as they may beside it;
+ * only grid blocks need a place in it (MAX_BLOCK_LEVEL). A road at 8 km drives in the game (2027-01-02). At 8 km a 32-bit float still holds half a millimetre.
+ */
+const Y_MIN = -8, Y_MAX = 8000;
+/** Where the haze starts and ends, and how far the view reaches, metres from the camera (on a map of usual height). */
+const FOG_FROM = 3000, FOG_TO = 9000, VIEW_FAR = 14000;
+/** Up to this height of the map's highest point (or the camera) the haze and the view's far end are as above; over it they grow with it. */
+const VIEW_TOP = 2000;
 /**
  * Height of the game's block roads and platform tops above their level (RoadTech, PlatformTech: 2 m): snapped track
  * points sit there, so the spline road meets blocks flush.
  */
 const ROAD_SURFACE = 2;
-/** Highest block level above the ground (the exported map grows to fit, up to 255 rows of 8 m; the ground is row 9). */
+/** Highest level of a grid block above the ground (the exported map grows to fit, up to 255 rows of 8 m; the ground is row 9). */
 export const MAX_BLOCK_LEVEL = 240;
 /** The water's surface in each environment with water, in the editor's heights (measured in game; MapExporter.WaterSurface in the core). Height 0 is one of the game's block levels. */
 const WATER_SURFACE: Record<string, number> = { BlueBay: -1, GreenCoast: -0.8, RedIsland: -0.3, WhiteShore: -1 };
@@ -571,8 +579,8 @@ export class Editor {
 
     this.scene.background = new THREE.Color(0x9cc7ee);
     // Far enough for tracks 2 km outside the grid (WORLD_HALF_EXTENT) to stay visible.
-    this.scene.fog = new THREE.Fog(0x9cc7ee, 3000, 9000);
-    this.camera = new THREE.PerspectiveCamera(55, 1, 0.5, 14000);
+    this.scene.fog = new THREE.Fog(0x9cc7ee, FOG_FROM, FOG_TO);
+    this.camera = new THREE.PerspectiveCamera(55, 1, 0.5, VIEW_FAR);
     this.camera.position.set(220, 180, 260);
 
     this.scene.add(new THREE.HemisphereLight(0xdfefff, 0x4a6b3a, 1.6));
@@ -1187,7 +1195,7 @@ export class Editor {
   raiseBlock(step: number): boolean {
     const place = this.blockPlace;
     if (place) {
-      if (place.free) place.lift = clamp(place.lift + step * this.freeLiftStep, -BLOCK_LEVEL, MAX_BLOCK_LEVEL * BLOCK_LEVEL);
+      if (place.free) place.lift = clamp(place.lift + step * this.freeLiftStep, -BLOCK_LEVEL, Y_MAX);
       else place.level = clamp(place.level + step, 0, MAX_BLOCK_LEVEL);
       this.refreshBlockPreview();
       this.onChange();
@@ -1198,7 +1206,7 @@ export class Editor {
     this.editBlocks((blocks) => {
       for (const i of selected) {
         const b = blocks[i];
-        if (b.free && b.position) b.position = [b.position[0], clamp(b.position[1] + step * this.freeLiftStep, Y_MIN, MAX_BLOCK_LEVEL * BLOCK_LEVEL), b.position[2]];
+        if (b.free && b.position) b.position = [b.position[0], clamp(b.position[1] + step * this.freeLiftStep, Y_MIN, Y_MAX), b.position[2]];
         else b.y = clamp(b.y + step, 0, MAX_BLOCK_LEVEL);
       }
     }, `blockLevel:${selected.join(",")}`);
@@ -2414,6 +2422,25 @@ export class Editor {
     this.onChange();
   }
 
+  private viewRange = 1;
+
+  /**
+   * The haze and the view's far end move out with the map's highest point (or the camera, when that is higher): a road
+   * kilometres up is else lost in the haze from the ground, and the ground from the road.
+   */
+  private syncViewRange(): void {
+    let top = this.camera.position.y;
+    for (const t of this.map.tracks) for (const p of t.points) top = Math.max(top, p.position[1]);
+    for (const b of this.map.blocks) if (b.free && b.position) top = Math.max(top, b.position[1]);
+    // (In quarter steps, so flying up does not set the camera up again every frame.)
+    const range = Math.max(1, Math.ceil((4 * top) / VIEW_TOP) / 4);
+    if (range === this.viewRange) return;
+    this.viewRange = range;
+    const fog = this.scene.fog as THREE.Fog;
+    [fog.near, fog.far, this.camera.far] = [FOG_FROM * range, FOG_TO * range, VIEW_FAR * range];
+    this.camera.updateProjectionMatrix();
+  }
+
   /** Shows the whole map (all tracks). */
   frameTrack(): void {
     const box = new THREE.Box3();
@@ -2672,6 +2699,7 @@ export class Editor {
     const now = performance.now();
     this.applyKeyboardMovement((now - this.lastFrameAt) / 1000);
     this.lastFrameAt = now;
+    this.syncViewRange();
     // Keep points, handles and object markers the same size on screen, regardless of zoom.
     for (const m of [...this.pointMeshes, ...this.handleMeshes, ...this.objectMeshes, ...this.mapItemMarkers, ...this.otherPointMeshes]) {
       const distance = this.camera.position.distanceTo(m.position);
@@ -3666,7 +3694,7 @@ export class Editor {
     for (const m of moving) {
       if (m.position) {
         [minX, maxX] = [Math.max(minX, -half - m.position[0]), Math.min(maxX, half - m.position[0])];
-        [minY, maxY] = [Math.max(minY, Y_MIN - m.position[1]), Math.min(maxY, top - m.position[1])];
+        [minY, maxY] = [Math.max(minY, Y_MIN - m.position[1]), Math.min(maxY, Y_MAX - m.position[1])];
         [minZ, maxZ] = [Math.max(minZ, -half - m.position[2]), Math.min(maxZ, half - m.position[2])];
       } else {
         const [fx, , fz] = this.blockFootprint(this.map.blocks[m.index]);
