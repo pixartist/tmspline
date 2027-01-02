@@ -429,7 +429,10 @@ public sealed class TrackObject
     public GateLook Look { get; set; }
     /// <summary>Race gates (Gate = Start, Checkpoint, Finish, StartFinish): the see-through plane in the gate.</summary>
     public bool Plane { get; set; } = true;
-    /// <summary>Checkpoint gates: the group of linked checkpoints it belongs to (0: none), as TrackPoint.CheckpointGroup.</summary>
+    /// <summary>
+    /// Checkpoint gates, and the game's checkpoint gate items (an item whose PlaceableItem.Waypoint is Checkpoint): the
+    /// group of linked checkpoints it belongs to (0: none), as TrackPoint.CheckpointGroup. An item's copies are in it too.
+    /// </summary>
     public int CheckpointGroup { get; set; }
 }
 
@@ -482,6 +485,8 @@ public sealed class VanillaItem
     public double Roll { get; set; }
     /// <summary>The item's colour (Default: its own look).</summary>
     public ItemColor Color { get; set; }
+    /// <summary>The game's checkpoint gate items: the group of linked checkpoints it belongs to (0: none), as TrackObject.CheckpointGroup.</summary>
+    public int CheckpointGroup { get; set; }
 }
 
 public sealed class VanillaBlock

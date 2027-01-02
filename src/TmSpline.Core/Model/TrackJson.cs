@@ -102,6 +102,9 @@ public static class TrackJson
         public double Roll { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public ItemColor Color { get; set; }
+        /// <summary>The game's checkpoint gate items: the linked group (see VanillaItem.CheckpointGroup); missing = not linked.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? CheckpointGroup { get; set; }
     }
 
     public sealed class BlockDto
@@ -310,6 +313,7 @@ public static class TrackJson
                 {
                     Name = i.Name, Position = V(p), Yaw = i.Yaw, Pitch = double.IsFinite(i.Pitch) ? i.Pitch : 0, Roll = double.IsFinite(i.Roll) ? i.Roll : 0,
                     Color = Enum.IsDefined(i.Color) ? i.Color : ItemColor.Default,
+                    CheckpointGroup = Math.Clamp(i.CheckpointGroup ?? 0, 0, 9999),
                 });
         if (dto.Terrain is { Columns: > 1, Rows: > 1 } t && t.Heights.Length == t.Columns * t.Rows && t.Cell > 0)
             map.Terrain = new TerrainGrid

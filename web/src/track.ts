@@ -438,6 +438,8 @@ export interface VanillaItem {
   pitch?: number;
   roll?: number;
   color?: ItemColor;
+  /** The game's checkpoint gate items: the group of linked checkpoints it is in (as TrackObject.checkpointGroup); missing: not linked. */
+  checkpointGroup?: number;
   /** Placed by the scenery generator (its theme id), see VanillaBlock.scenery. */
   scenery?: string;
 }

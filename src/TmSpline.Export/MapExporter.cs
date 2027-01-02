@@ -253,7 +253,9 @@ public static class MapExporter
             // (as the game's editor saves them; without it the gate is only a look).
             if (PlaceableItems.Find(item.Name) is { Waypoint: not Waypoint.None } gate)
             {
-                placed.WaypointSpecialProperty = WaypointProperty(WaypointTag(gate.Waypoint)!);
+                // (A linked checkpoint as the tracks' own gates are: the tag "LinkedCheckpoint" and the group as the order.)
+                placed.WaypointSpecialProperty = gate.Waypoint == Waypoint.Checkpoint && item.CheckpointGroup > 0
+                    ? WaypointProperty("LinkedCheckpoint", item.CheckpointGroup) : WaypointProperty(WaypointTag(gate.Waypoint)!);
                 lapGate |= gate.Waypoint == Waypoint.StartFinish;
             }
             if (!stadium)

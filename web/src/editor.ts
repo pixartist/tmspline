@@ -2878,18 +2878,34 @@ export class Editor {
     geo.computeBoundingSphere();
   }
 
-  /** Joins the gates of each linked checkpoint group with green bars, in track order, at the tops of the gates. */
+  /**
+   * Joins the gates of each linked checkpoint group with green bars, in track order, at the tops of the gates: the
+   * tracks' checkpoint gates, the game's checkpoint gate items on the roads (each copy of one) and those on their own.
+   */
   private updateCheckpointLinks(): void {
     const groups = new Map<number, THREE.Vector3[]>();
+    const add = (group: number, at: THREE.Vector3) => groups.set(group, [...(groups.get(group) ?? []), at]);
+    const catalog = itemCatalog();
+    const gateItem = (name: string | undefined) => {
+      const item = catalog?.byName.get(name ?? DEFAULT_ITEM)?.item;
+      return item?.waypoint === "Checkpoint" ? item : undefined;
+    };
     for (const t of this.map.tracks) {
-      const placements = this.views.get(t)?.placements ?? [];
+      const view = this.views.get(t);
+      const placements = view?.placements ?? [];
       if (placements.length !== t.objects.length) continue;
       t.objects.forEach((o, i) => {
-        if (o.kind !== "Gate" || o.gate !== "Checkpoint" || !((o.checkpointGroup ?? 0) > 0)) return;
-        const list = groups.get(o.checkpointGroup!) ?? [];
-        list.push(new THREE.Vector3(...placements[i].position).addScaledVector(new THREE.Vector3(...placements[i].normal), o.height));
-        groups.set(o.checkpointGroup!, list);
+        if (!((o.checkpointGroup ?? 0) > 0)) return;
+        if (o.kind === "Gate" && o.gate === "Checkpoint")
+          add(o.checkpointGroup!, new THREE.Vector3(...placements[i].position).addScaledVector(new THREE.Vector3(...placements[i].normal), o.height));
+        else if (o.kind === "Item" && gateItem(o.item))
+          for (const p of view!.items)
+            if (p.object === i) add(o.checkpointGroup!, new THREE.Vector3(...p.origin).addScaledVector(new THREE.Vector3(...p.up), gateItem(o.item)!.box[3]));
       });
+    }
+    for (const item of this.map.items ?? []) {
+      const gate = (item.checkpointGroup ?? 0) > 0 ? gateItem(item.name) : undefined;
+      if (gate) add(item.checkpointGroup!, new THREE.Vector3(0, gate.box[3], 0).applyMatrix4(freeRotation(item.yaw, item.pitch ?? 0, item.roll ?? 0).setPosition(...item.position)));
     }
     for (const child of this.checkpointLinks.children) (child as THREE.Mesh).geometry.dispose();
     this.checkpointLinks.clear();

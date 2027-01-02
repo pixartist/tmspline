@@ -176,7 +176,11 @@ public static class PlacedItems
         foreach (var p in All(track, rings, segmentStarts))
         {
             var (yaw, pitch, roll) = PillarBuilder.UprightAngles(p.Forward, p.Up);
-            yield return new VanillaItem { Name = p.Item.Name, Position = p.Origin, Yaw = yaw, Pitch = pitch, Roll = roll, Color = p.Object.Color };
+            yield return new VanillaItem
+            {
+                Name = p.Item.Name, Position = p.Origin, Yaw = yaw, Pitch = pitch, Roll = roll, Color = p.Object.Color,
+                CheckpointGroup = p.Item.Waypoint == Waypoint.Checkpoint ? p.Object.CheckpointGroup : 0,
+            };
         }
     }
 

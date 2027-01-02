@@ -670,7 +670,7 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
     + `:${(s?.kind === "point" || s?.kind === "handle") ? `${t.points[s.index]?.borders}:${t.points[s.index]?.borderStyle ?? ""}:${(t.points[s.index]?.edgeAnchor ?? 0) > 0}:${t.points[s.index]?.waypoint}:${editor.map.tracks.flatMap((tr) => tr.points.map((q) => q.checkpointGroup ?? 0)).join(",")}:${profileChoice}:${Object.keys(loadProfiles()).join("/")}` : ""}`
     + `:${t.objects.length}:${obj?.kind}:${obj?.repeat ? (obj.repeat.count > 0 ? 2 : 1) : 0}:${obj?.stack ? 1 : 0}:${obj?.on ?? ""}:${obj?.item ?? ""}:${!!itemCatalog()}:${obj?.shape}:${obj?.look ?? ""}:${obj?.gate ?? ""}:${obj?.checkpointGroup ?? ""}:${editor.map.tracks.flatMap((tr) => tr.objects.map((q) => q.checkpointGroup ?? 0)).join(",")}:${t.closed}:${editor.map.blocks.length}:${!!editor.library}`
     + `:${scenery.mode}:${scenery.hills}:${scenery.cliffs === 0}:${scenery.forest === "none"}:${!!editor.map.terrain}:${paint.brush}:${editor.map.environment ?? ""}`
-    + `:${s?.kind === "item" ? `${editor.map.items?.[s.index]?.name}:${editor.map.items?.length}` : ""}`
+    + `:${s?.kind === "item" ? `${editor.map.items?.[s.index]?.name}:${editor.map.items?.length}` : ""}:${(editor.map.items ?? []).map((q) => q.checkpointGroup ?? "").join("")}`
     + `:${s?.kind === "block" ? !!editor.map.blocks[s.index]?.free : ""}:${s?.kind === "blocks" || s?.kind === "points" ? `${s.kind}${s.indices.join(",")}` : ""}`
     + `:pins${editor.pinMode}:${editor.pins.map((p) => p.n).join(",")}`;
   if (key === lastInspectorKey) {
@@ -1121,7 +1121,10 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
     const entry = catalog?.byName.get(it().name);
     section(entry?.family.label ?? "Item");
     const become = (name: string) => {
-      editor.editItems((items) => (items[s.index].name = name));
+      editor.editItems((items) => {
+        items[s.index].name = name;
+        if (catalog?.byName.get(name)?.item.waypoint !== "Checkpoint") delete items[s.index].checkpointGroup;
+      });
       editor.placeItem = { name, color: it().color };
       const family = itemFamily(name);
       if (family) lastItemOf.set(family.key, name);
@@ -1149,6 +1152,11 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
       });
       editor.placeItem = { name: it().name, color: it().color };
     });
+    if (entry?.item.waypoint === "Checkpoint")
+      linkedField(editor, root, () => it().checkpointGroup ?? 0, (group) => editor.editItems((items) => {
+        if (group > 0) items[s.index].checkpointGroup = group;
+        else delete items[s.index].checkpointGroup;
+      }));
     (["X", "Y", "Z"] as const).forEach((axis, i) =>
       numberField(root, `${axis} m`, () => it().position[i], (v) => set(axis, (x) => {
         const p = [...x.position] as [number, number, number];
@@ -1172,7 +1180,10 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
     if (obj.kind === "Item") {
       // The game item it is: its kind, then the kind's options (each narrows down those after it), which pick the item.
       const become = (name: string) => {
-        editor.edit((tr) => (tr.objects[s.index].item = name), true);
+        editor.edit((tr) => {
+          tr.objects[s.index].item = name;
+          if (catalog?.byName.get(name)?.item.waypoint !== "Checkpoint") delete tr.objects[s.index].checkpointGroup;
+        }, true);
         // The next item placed is like this one.
         editor.placeItem = { name, color: o().color };
         const family = itemFamily(name);
@@ -1204,6 +1215,12 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
         });
         editor.placeItem = { name: o().item ?? DEFAULT_ITEM, color: o().color };
       });
+      // The game's checkpoint gates link as the tracks' own checkpoint gates do.
+      if (entry?.item.waypoint === "Checkpoint")
+        linkedField(editor, root, () => o().checkpointGroup ?? 0, (group) => editor.edit((tr) => {
+          if (group > 0) tr.objects[s.index].checkpointGroup = group;
+          else delete tr.objects[s.index].checkpointGroup;
+        }, true));
       if (obj.on) {
         const parent = editor.track.objects.find((x) => x.id === obj.on);
         hint(root, `Attached to ${parent ? (parent.kind === "Item" ? itemLabel(parent.item) : "a pillar") : "another item"}: it moves and turns with that one, and goes when `
@@ -1272,23 +1289,10 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
             else tr.objects[s.index].plane = false;
           }, true));
         if (obj.gate === "Checkpoint") {
-          // Groups in use anywhere on the map (linked checkpoints may sit on different tracks).
-          const all = editor.map.tracks.flatMap((tr) => tr.objects.filter((q) => q.kind === "Gate" && q.gate === "Checkpoint").map((q) => q.checkpointGroup ?? 0));
-          const groups = [...new Set(all.filter((g) => g > 0))].sort((a, b) => a - b);
-          const mine = obj.checkpointGroup ?? 0;
-          const options = ["0", ...groups.map(String), "new"];
-          const labels: Record<string, string> = { "0": "Not linked", new: "New group" };
-          for (const g of groups) {
-            const others = all.filter((q) => q === g).length - (g === mine ? 1 : 0);
-            labels[String(g)] = `Group ${g} (${others} other${others === 1 ? "" : "s"})`;
-          }
-          selectField(root, "Linked", options, () => String(o().checkpointGroup ?? 0), (v) => { editor.edit((tr) => {
-            const x = tr.objects[s.index];
-            const group = v === "new" ? Math.max(0, ...groups) + 1 : Number(v);
-            if (group > 0) x.checkpointGroup = group;
-            else delete x.checkpointGroup;
-          }, true); editor.onChange(); }, false, labels);
-          hint(root, "Linked checkpoints count as one: passing any checkpoint of the group is enough (e.g. on alternative routes, also on other tracks). Green lines join them in the editor.");
+          linkedField(editor, root, () => o().checkpointGroup ?? 0, (group) => editor.edit((tr) => {
+            if (group > 0) tr.objects[s.index].checkpointGroup = group;
+            else delete tr.objects[s.index].checkpointGroup;
+          }, true));
         }
       } else {
       // The game's own gates only where the game has one for the effect.
@@ -1436,6 +1440,37 @@ function textField(root: HTMLElement, label: string, get: () => string, set: (v:
   bindRefresh(input, () => (input.value = get()));
   input.addEventListener("change", () => set(input.value.trim() || "Untitled"));
   row(root, label).appendChild(input);
+}
+
+/**
+ * The groups of linked checkpoints of everything on the map that is a checkpoint, one entry each (0: not linked): the
+ * tracks' checkpoint gates, the game's checkpoint gate items on the roads and those standing on their own.
+ */
+export function checkpointGroups(map: TrackMap): number[] {
+  const catalog = itemCatalog();
+  const gateItem = (name: string | undefined) => catalog?.byName.get(name ?? DEFAULT_ITEM)?.item.waypoint === "Checkpoint";
+  return [
+    ...map.tracks.flatMap((tr) => tr.objects.filter((q) => (q.kind === "Gate" && q.gate === "Checkpoint") || (q.kind === "Item" && gateItem(q.item)))
+      .map((q) => q.checkpointGroup ?? 0)),
+    ...(map.items ?? []).filter((q) => gateItem(q.name)).map((q) => q.checkpointGroup ?? 0),
+  ];
+}
+
+/** The "Linked" choice of a checkpoint: not linked, one of the groups in use anywhere on the map, or a new one. */
+function linkedField(editor: Editor, root: HTMLElement, get: () => number, set: (group: number) => void) {
+  const all = checkpointGroups(editor.map);
+  const groups = [...new Set(all.filter((g) => g > 0))].sort((a, b) => a - b);
+  const mine = get();
+  const labels: Record<string, string> = { "0": "Not linked", new: "New group" };
+  for (const g of groups) {
+    const others = all.filter((q) => q === g).length - (g === mine ? 1 : 0);
+    labels[String(g)] = `Group ${g} (${others} other${others === 1 ? "" : "s"})`;
+  }
+  selectField(root, "Linked", ["0", ...groups.map(String), "new"], () => String(get()), (v) => {
+    set(v === "new" ? Math.max(0, ...groups) + 1 : Number(v));
+    editor.onChange();
+  }, false, labels);
+  hint(root, "Linked checkpoints count as one: passing any of the group is enough (alternative routes, also on other tracks). Green lines join them.");
 }
 
 function selectField(root: HTMLElement, label: string, options: readonly string[], get: () => string, set: (v: string) => void, disabled = false,
