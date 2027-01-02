@@ -408,6 +408,13 @@ public sealed class TrackObject
     public bool RepeatEdge { get; set; }
     /// <summary>The item and each copy stand on the other side of the road as well, mirrored (offset and turn the other way).</summary>
     public bool RepeatMirror { get; set; }
+    /// <summary>
+    /// Items on the road: stacked, <see cref="StackCount"/> more of it above it, each <see cref="StackSpacing"/> meters
+    /// further along the item's up (the road's normal where it stands; negative: below it). Every copy along the road
+    /// and on the other side is stacked the same way, and the items attached to it are on each one of the stack.
+    /// </summary>
+    public int StackCount { get; set; }
+    public double StackSpacing { get; set; } = 4;
     public Vec3d LocalPosition { get; set; }
     public System.Numerics.Quaternion LocalTurn { get; set; } = System.Numerics.Quaternion.Identity;
     /// <summary>

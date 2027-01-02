@@ -324,6 +324,12 @@ export interface TrackObject {
    * `mirror`: the item and each copy stand on the other side as well, mirrored. See PlacedItems.Instances in C#.
    */
   repeat?: { count: number; spacing: number; edge?: boolean; mirror?: boolean };
+  /**
+   * Items on the road: stacked, `count` more of it above it, each `spacing` meters further along the item's up (the
+   * road's normal where it stands; negative: below it). Every copy along the road and on the other side is stacked the
+   * same way, and the items attached to it are on each one of the stack.
+   */
+  stack?: { count: number; spacing: number };
   /** Items: lifted off the road along its normal, meters. */
   raise?: number;
   /** Items that others are attached to: a number of its own in the track, which `on` names. */

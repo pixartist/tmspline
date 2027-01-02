@@ -64,7 +64,7 @@ public static class PreviewMesh
             var others = new JsonArray();
             for (var i = 0; i < objects.Count; i++)
                 if (!(objects[i] is JsonObject o && o["kind"] is JsonValue kind && kind.TryGetValue<string>(out var name) && name == "Item"))
-                    others.Add(new JsonObject { ["number"] = i, ["object"] = objects[i]?.DeepClone() });
+                    others.Add((JsonNode)new JsonObject { ["number"] = i, ["object"] = objects[i]?.DeepClone() });
             track["objects"] = others;
         }
         return node?.ToJsonString() ?? trackJson;
@@ -226,14 +226,14 @@ public static class PreviewMesh
         }
         // The game's items the export places: which object each is (and which copy of it, 0 the object itself), the item's
         // name, where its model stands (origin, its +Z along, its +Y up), so the editor can draw the game's own model in
-        // the stand-in's place, and for items on the road the track distance, offset and turn it stands at.
+        // the stand-in's place, and for items on the road the track distance, offset, turn and raise it stands at.
         var placedItems = rings.Count >= 2 ? PlacedItems.All(track, rings, segmentStarts).ToList() : new List<PlacedItems.Placed>();
         w.Write(placedItems.Count);
         foreach (var p in placedItems)
         {
             w.Write(track.Objects.IndexOf(p.Object));
             w.Write(p.Copy);
-            w.Write((float)p.Distance); w.Write((float)p.Offset); w.Write((float)p.Turn);
+            w.Write((float)p.Distance); w.Write((float)p.Offset); w.Write((float)p.Turn); w.Write((float)p.Raise);
             var bytes = Encoding.UTF8.GetBytes(p.Item.Name);
             w.Write(bytes.Length);
             w.Write(bytes);

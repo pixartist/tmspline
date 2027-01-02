@@ -34,12 +34,16 @@ export interface PreviewMesh {
 export interface ItemPlacement {
   /** Index in Track.objects. */
   object: number;
-  /** 0: the object itself; 1..: its copies along the road and on the other side (TrackObject.repeat). An attached item has the number of the one it is on. */
+  /**
+   * 0: the object itself; 1..: its copies: stacked on it (TrackObject.stack), along the road and on the other side
+   * (TrackObject.repeat). An attached item has the number of the one it is on.
+   */
   copy: number;
-  /** Items on the road: the track distance, the offset from the middle and the turn (degrees) this one stands at. */
+  /** Items on the road: the track distance, the offset from the middle, the turn (degrees) and the raise (meters, with what the stack adds) this one stands at. */
   distance: number;
   offset: number;
   turn: number;
+  raise: number;
   /** The game's name of the item. */
   name: string;
   /** The item's origin, its +Z (along) and its +Y (up); its +X is up × along. */
@@ -280,13 +284,14 @@ function decode(bytes: Uint8Array): PreviewMesh {
   for (let i = 0; i < itemCount; i++) {
     const object = view.getInt32(o, true), copy = view.getInt32(o + 4, true);
     const distance = view.getFloat32(o + 8, true), offset = view.getFloat32(o + 12, true), turn = view.getFloat32(o + 16, true);
-    const len = view.getInt32(o + 20, true);
-    o += 24;
+    const raise = view.getFloat32(o + 20, true);
+    const len = view.getInt32(o + 24, true);
+    o += 28;
     const name = decoder.decode(new Uint8Array(buffer, o, len));
     o += len + ((4 - (len % 4)) % 4);
     const f = new Float32Array(buffer, o, 9);
     o += 36;
-    items.push({ object, copy, distance, offset, turn, name, origin: [f[0], f[1], f[2]], forward: [f[3], f[4], f[5]], up: [f[6], f[7], f[8]] });
+    items.push({ object, copy, distance, offset, turn, raise, name, origin: [f[0], f[1], f[2]], forward: [f[3], f[4], f[5]], up: [f[6], f[7], f[8]] });
   }
 
   return { positions, normals, uvs, surface, indices, triangleMaterial, triangleSegment, materials, trackLength, pointFrames, effects, segmentStarts, objects, items };

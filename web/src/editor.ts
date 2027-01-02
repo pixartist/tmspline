@@ -1084,17 +1084,18 @@ export class Editor {
   }
 
   /**
-   * A repeated item (TrackObject.repeat) of the active track becomes single items: one object for each copy that is
+   * A repeated or stacked item (TrackObject.repeat, stack) of the active track becomes single items: one object for each copy that is
    * built (as the preview has them), where it stands, each with its own copies of the items attached to the original.
    * Returns how many objects that added.
    */
   splitRepeat(index: number): number {
-    if (!this.track.objects[index]?.repeat) return 0;
+    if (!this.track.objects[index]?.repeat && !this.track.objects[index]?.stack) return 0;
     const copies = this.view.items.filter((p) => p.object === index && p.copy > 0);
     const before = this.track.objects.length;
     this.edit((t) => {
       const original = t.objects[index];
       delete original.repeat;
+      delete original.stack;
       // The items attached to it (and to those), each after the one it is on.
       const attached: TrackObject[] = [];
       for (const ids = new Set(original.id ? [original.id] : []); ;) {
@@ -1111,6 +1112,7 @@ export class Editor {
         const { segment, at } = this.segmentAt(p.distance);
         const copy: TrackObject = { ...structuredClone(original), segment, at, offset: r(p.offset) };
         if (r(p.turn)) copy.turn = r(p.turn); else delete copy.turn;
+        if (r(p.raise)) copy.raise = r(p.raise); else delete copy.raise;
         const ids = new Map<number, number>();
         if (original.id) ids.set(original.id, (copy.id = next++));
         t.objects.push(copy);

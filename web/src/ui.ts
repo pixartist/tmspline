@@ -668,7 +668,7 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
   const obj = s?.kind === "object" ? t.objects[s.index] : undefined;
   const key = `${editor.active}/${editor.map.tracks.length}:${s?.kind}:${s && "index" in s ? s.index : ""}:${t.points.length}:${t.closed}:${seg?.surface}:${seg?.effect}:${seg?.borders}:${seg?.borderMaterial}:${seg?.underside}:${seg?.undersideMaterial}:${seg?.bumps}:${seg?.signs}`
     + `:${(s?.kind === "point" || s?.kind === "handle") ? `${t.points[s.index]?.borders}:${t.points[s.index]?.borderStyle ?? ""}:${(t.points[s.index]?.edgeAnchor ?? 0) > 0}:${t.points[s.index]?.waypoint}:${editor.map.tracks.flatMap((tr) => tr.points.map((q) => q.checkpointGroup ?? 0)).join(",")}:${profileChoice}:${Object.keys(loadProfiles()).join("/")}` : ""}`
-    + `:${t.objects.length}:${obj?.kind}:${obj?.repeat ? (obj.repeat.count > 0 ? 2 : 1) : 0}:${obj?.on ?? ""}:${obj?.item ?? ""}:${!!itemCatalog()}:${obj?.shape}:${obj?.look ?? ""}:${obj?.gate ?? ""}:${obj?.checkpointGroup ?? ""}:${editor.map.tracks.flatMap((tr) => tr.objects.map((q) => q.checkpointGroup ?? 0)).join(",")}:${t.closed}:${editor.map.blocks.length}:${!!editor.library}`
+    + `:${t.objects.length}:${obj?.kind}:${obj?.repeat ? (obj.repeat.count > 0 ? 2 : 1) : 0}:${obj?.stack ? 1 : 0}:${obj?.on ?? ""}:${obj?.item ?? ""}:${!!itemCatalog()}:${obj?.shape}:${obj?.look ?? ""}:${obj?.gate ?? ""}:${obj?.checkpointGroup ?? ""}:${editor.map.tracks.flatMap((tr) => tr.objects.map((q) => q.checkpointGroup ?? 0)).join(",")}:${t.closed}:${editor.map.blocks.length}:${!!editor.library}`
     + `:${scenery.mode}:${scenery.hills}:${scenery.cliffs === 0}:${scenery.forest === "none"}:${!!editor.map.terrain}:${paint.brush}:${editor.map.environment ?? ""}`
     + `:${s?.kind === "item" ? `${editor.map.items?.[s.index]?.name}:${editor.map.items?.length}` : ""}`
     + `:${s?.kind === "block" ? !!editor.map.blocks[s.index]?.free : ""}:${s?.kind === "blocks" || s?.kind === "points" ? `${s.kind}${s.indices.join(",")}` : ""}`
@@ -1211,7 +1211,7 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
       } else {
         rangeField(root, "Offset m", -32, 32, 0.1, () => o().offset, (v) => set("Offset", (x) => (x.offset = v)), 256);
         rangeField(root, "Turn °", -180, 180, 1, () => o().turn ?? 0, (v) => set("Turn", (x) => { if (v) x.turn = Math.max(-360, Math.min(360, v)); else delete x.turn; }), 360);
-        rangeField(root, "Raise m", -8, 32, 0.1, () => o().raise ?? 0, (v) => set("Raise", (x) => { if (v) x.raise = Math.max(-64, Math.min(256, v)); else delete x.raise; }), 256);
+        rangeField(root, "Raise m", -8, 32, 0.1, () => o().raise ?? 0, (v) => set("Raise", (x) => { if (v) x.raise = Math.max(-8000, Math.min(8000, v)); else delete x.raise; }), 256);
         // The item again along the road (and on its other side): TrackObject.repeat.
         section("Repeat along the road");
         const repeat = (key: string, fn: (r: NonNullable<TrackObject["repeat"]>) => void) => set(`Repeat${key}`, (x) => {
@@ -1234,12 +1234,23 @@ function renderInspector(editor: Editor, root: HTMLElement, removePoint: () => v
           checkbox(root, "Follow the road's edge", () => !!o().repeat?.edge, (v) => repeat("Edge", (r) => { if (v) r.edge = true; else delete r.edge; }));
         }
         checkbox(root, "Other side too", () => !!o().repeat?.mirror, (v) => repeat("Mirror", (r) => { if (v) r.mirror = true; else delete r.mirror; }));
-        if (obj.repeat) buttonRow(root, [{ label: "Split into single items", onClick: () => editor.splitRepeat(s.index) }]);
-        hint(root, "Copies: the item again further along the road, as it stands here (offset, turn, raise) and with the items attached to it, "
-          + "over segment borders. Every: meters of road between them (negative: back along the road). They stop at the track's end (on a closed "
-          + "track before they come round to the item) and are left out over gaps, so a high number fills the road. Follow the road's edge: where "
-          + "the road gets wider or narrower the copies keep the item's distance to the edge, not to the middle. Other side too: the item and each "
-          + "copy mirrored on the road's other side. All of them change with this item; Split makes them items of their own.");
+        hint(root, "Copies this item along the track.");
+        // The item again above itself: TrackObject.stack.
+        section("Stack");
+        const stack = (key: string, fn: (k: NonNullable<TrackObject["stack"]>) => void) => set(`Stack${key}`, (x) => {
+          // (Stacked first: as far apart as the item is high, so they stand on each other.)
+          const height = entry ? entry.item.box[3] - entry.item.box[2] : 0;
+          const k = (x.stack ??= { count: 0, spacing: height > 0.05 ? Math.round(height * 100) / 100 : 4 });
+          fn(k);
+          if (k.count <= 0) delete x.stack;
+        });
+        numberField(root, "Stacked", () => o().stack?.count ?? 0, (v) => stack("Count", (k) => (k.count = Math.max(0, Math.min(100, Math.round(v))))), 1);
+        if (obj.stack)
+          numberField(root, "Every m", () => o().stack?.spacing ?? 4, (v) => stack("Spacing", (k) => {
+            if (v !== 0) k.spacing = Math.sign(v) * Math.max(0.05, Math.min(1000, Math.abs(v)));
+          }), 0.5);
+        hint(root, "Stacks this item on itself.");
+        if (obj.repeat || obj.stack) buttonRow(root, [{ label: "Split into single items", onClick: () => editor.splitRepeat(s.index) }]);
       }
     } else if (obj.kind === "Gate") {
       // (Start / finish for laps only on a closed track, as before.)

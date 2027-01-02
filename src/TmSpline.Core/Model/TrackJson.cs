@@ -132,6 +132,8 @@ public static class TrackJson
 
     /// <summary>The most copies one item is repeated in (TrackObject.RepeatCount).</summary>
     public const int MaxRepeat = 1000;
+    /// <summary>The most an item is stacked (TrackObject.StackCount).</summary>
+    public const int MaxStack = 100;
 
     public sealed class ObjectDto
     {
@@ -166,6 +168,9 @@ public static class TrackJson
         /// <summary>Items on the road built again along it (see TrackObject.RepeatCount); missing: just the item.</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public RepeatDto? Repeat { get; set; }
+        /// <summary>Items on the road stacked (see TrackObject.StackCount); missing: just the item.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public StackDto? Stack { get; set; }
         /// <summary>Gates: which (see TrackObject.Gate).</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? Gate { get; set; }
@@ -178,6 +183,14 @@ public static class TrackJson
         /// <summary>Checkpoint gates: the linked group; missing = not linked.</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public int? CheckpointGroup { get; set; }
+    }
+
+    public sealed class StackDto
+    {
+        /// <summary>How many more of the item above it.</summary>
+        public int Count { get; set; }
+        /// <summary>Meters from one to the next along the item's up (negative: downwards).</summary>
+        public double Spacing { get; set; } = 4;
     }
 
     public sealed class RepeatDto
@@ -376,7 +389,7 @@ public static class TrackJson
                 // (A name the catalogue does not have stays: the object is then not built, and says so in the editor.)
                 Item = o.Item is { Length: > 0 and <= 80 } item ? item : "ObstaclePillar2m",
                 Turn = double.IsFinite(o.Turn) ? Math.Clamp(o.Turn, -360, 360) : 0,
-                Raise = double.IsFinite(o.Raise) ? Math.Clamp(o.Raise, -64, 256) : 0,
+                Raise = double.IsFinite(o.Raise) ? Math.Clamp(o.Raise, -8000, 8000) : 0,
                 Id = Math.Max(0, o.Id), On = o.Kind == TrackObjectKind.Item ? Math.Max(0, o.On) : 0,
                 LocalPosition = o.Pos is { Length: 3 } pos && pos.All(double.IsFinite) ? new Vec3d(Math.Clamp(pos[0], -512, 512), Math.Clamp(pos[1], -512, 512), Math.Clamp(pos[2], -512, 512)) : Vec3d.Zero,
                 LocalTurn = o.Rot is { Length: 4 } rot && rot.All(double.IsFinite) && rot.Sum(v => v * v) > 1e-9
@@ -388,6 +401,9 @@ public static class TrackJson
                     ? Math.CopySign(Math.Clamp(Math.Abs(rs.Spacing), 0.5, 2000), rs.Spacing) : 8,
                 RepeatEdge = o is { Kind: TrackObjectKind.Item, On: <= 0, Repeat.Edge: true },
                 RepeatMirror = o is { Kind: TrackObjectKind.Item, On: <= 0, Repeat.Mirror: true },
+                StackCount = o is { Kind: TrackObjectKind.Item, On: <= 0, Stack: { } st } ? Math.Clamp(st.Count, 0, MaxStack) : 0,
+                StackSpacing = o.Stack is { } ss && double.IsFinite(ss.Spacing) && ss.Spacing != 0
+                    ? Math.CopySign(Math.Clamp(Math.Abs(ss.Spacing), 0.05, 1000), ss.Spacing) : 4,
             });
         track.SyncSegments();
         return track;
@@ -422,6 +438,7 @@ public static class TrackJson
             Rot = o.On > 0 ? [o.LocalTurn.X, o.LocalTurn.Y, o.LocalTurn.Z, o.LocalTurn.W] : null,
             Repeat = o.RepeatCount > 0 || o.RepeatMirror
                 ? new RepeatDto { Count = o.RepeatCount, Spacing = o.RepeatSpacing, Edge = o.RepeatEdge, Mirror = o.RepeatMirror } : null,
+            Stack = o.StackCount > 0 ? new StackDto { Count = o.StackCount, Spacing = o.StackSpacing } : null,
             Plane = o.Plane ? null : false, CheckpointGroup = o.CheckpointGroup > 0 ? o.CheckpointGroup : null,
             Look = o.Kind == TrackObjectKind.Gate && o.Look != GateLook.Custom ? o.Look.ToString().ToLowerInvariant() : null,
         }).ToList(),

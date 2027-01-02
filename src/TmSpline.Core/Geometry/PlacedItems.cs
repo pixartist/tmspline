@@ -20,12 +20,14 @@ public static class PlacedItems
 
     /// <summary>One placed item: its origin and its axes in track space (X = up × forward, as the game turns items).</summary>
     /// <summary>
-    /// An item as it is built. <paramref name="Copy"/>: 0 the object itself, 1.. its copies along the road (and on the
-    /// other side), see <see cref="Instances"/>; an attached item has the copy number of the one it is on. For items on
-    /// the road also where: the track distance, the offset from the middle and the turn (degrees) it stands at.
+    /// An item as it is built. <paramref name="Copy"/>: 0 the object itself, 1.. its copies: those stacked on it
+    /// (TrackObject.StackCount), then those along the road and on the other side (see <see cref="Instances"/>), each
+    /// with its stack; an attached item has the copy number of the one it is on. For items on the road also where: the
+    /// track distance, the offset from the middle, the turn (degrees) and the raise (meters off the road, along its
+    /// normal: the object's own and what the stack adds) it stands at.
     /// </summary>
     public readonly record struct Placed(TrackObject Object, PlaceableItem Item, Vec3d Origin, Vec3d Forward, Vec3d Up,
-        int Copy = 0, double Distance = 0, double Offset = 0, double Turn = 0);
+        int Copy = 0, double Distance = 0, double Offset = 0, double Turn = 0, double Raise = 0);
 
     /// <summary>The catalogue's item an object is, or null: not an item, or a name the catalogue does not have.</summary>
     public static PlaceableItem? ItemOf(TrackObject o) => o.Kind switch
@@ -109,9 +111,12 @@ public static class PlacedItems
             if (o.On > 0 || o.Segment < 0 || o.Segment >= segmentStarts.Length - 1 || ItemOf(o) is not { } item) continue;
             var copy = 0;
             List<Placed>? all = null;
+            // (Each one that stands on the road, and those stacked on it: further along its up.)
+            var stacked = o.Kind == TrackObjectKind.Item ? Math.Max(0, o.StackCount) : 0;
             foreach (var (distance, offset, degrees) in Instances(o, rings, TrackObjects.CenterDistance(o, segmentStarts), track.Closed, gaps))
             {
-                var number = copy++;
+                var first = copy;
+                copy += 1 + stacked;
                 var (across, placed) = Footing(item, offset, degrees, rings, distance, gaps);
                 if (!placed) continue;
                 var ring = TrackObjects.RingAt(rings, distance);
@@ -123,9 +128,13 @@ public static class PlacedItems
                 var origin = point + up * (o.Raise - item.Ground);
                 if (item.Centred)
                     origin -= Vec3d.Cross(up, forward).Normalized() * ((item.Box.MinX + item.Box.MaxX) / 2) + forward * ((item.Box.MinZ + item.Box.MaxZ) / 2);
-                var onRoad = new Placed(o, item, origin, forward, up, number, distance, offset, degrees);
-                if (o.Id > 0 && built is not null) (all ??= new()).Add(onRoad);
-                yield return onRoad;
+                for (var level = 0; level <= stacked; level++)
+                {
+                    var lift = level * o.StackSpacing;
+                    var onRoad = new Placed(o, item, origin + up * lift, forward, up, first + level, distance, offset, degrees, o.Raise + lift);
+                    if (o.Id > 0 && built is not null) (all ??= new()).Add(onRoad);
+                    yield return onRoad;
+                }
             }
             if (all is not null) built!.TryAdd(o.Id, all);
         }
