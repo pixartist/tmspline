@@ -109,7 +109,7 @@ public static class GateObjects
     /// <summary>
     /// The track's gates that are the game's blocks, freely placed: the flat gate over the road, or the ring upright
     /// to the surface in the road's middle, facing along the road. Turned by (yaw, pitch, roll) as free blocks are
-    /// (Ry·Rx·Rz, the same as PillarBuilder.UprightAngles gives).
+    /// (PillarBuilder.UprightAngles).
     /// </summary>
     public static IEnumerable<VanillaBlock> GameBlocks(Track track, IReadOnlyList<Ring> rings, double[] segmentStarts)
     {

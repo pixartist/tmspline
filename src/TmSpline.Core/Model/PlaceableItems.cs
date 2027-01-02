@@ -34,7 +34,7 @@ public readonly record struct ItemBox(double MinX, double MaxX, double MinY, dou
 /// <summary>
 /// How the game snaps an item while it is placed: the steps of its snap grid (0: none) and its magnets, the places where
 /// another item attaches (six numbers each: x, y, z in the item's own space, then yaw, pitch, roll in degrees of the way
-/// the magnet faces, R = Ry(yaw)·Rx(pitch)·Rz(roll) applied to +Z, as the game's items are turned).
+/// the magnet faces, R = Ry(yaw)·Rz(roll)·Rx(pitch) applied to +Z, as the game's items are turned; none of the game's has a roll).
 /// </summary>
 public sealed record ItemSnap(double GridH, double GridV, double[] Magnets);
 

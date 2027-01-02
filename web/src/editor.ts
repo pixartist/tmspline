@@ -5,7 +5,7 @@ import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { buildPreview, buildTerrain, dabTerrain, loadItemShape, type ItemPlacement, type ObjectPlacement, type PreviewMesh, type PreviewQuality, type TerrainChunk, type TerrainMesh } from "./core";
-import { BlockLayer, blockMatrix, blockSize, freeRotation, GHOST_OPACITY, GROUND_ADAPTER_FLAG, occupiedCells, pillarColumns, SHADOW_Y, VanillaLibrary } from "./vanilla";
+import { BlockLayer, blockMatrix, blockSize, freeAngles, freeRotation, GHOST_OPACITY, GROUND_ADAPTER_FLAG, occupiedCells, pillarColumns, SHADOW_Y, VanillaLibrary } from "./vanilla";
 import { generateScenery, landPieces, roadColumns, roadFootprint, type SceneryLandOptions } from "./scenery";
 import { ItemLayer } from "./items";
 import { DEFAULT_ITEM, itemCatalog, itemLabel, itemPlane, loadItemCatalog, type CatalogItem, type ItemFamily } from "./placeables";
@@ -1347,11 +1347,10 @@ export class Editor {
 
   /** A model's place as a map item's: its origin, and yaw, pitch, roll in degrees. */
   private mapItemPlace(matrix: THREE.Matrix4): { position: Vec3; yaw: number; pitch: number; roll: number } {
-    const e = new THREE.Euler().setFromRotationMatrix(matrix, "YXZ");
+    const angles = freeAngles(matrix);
     const round = (v: number, to: number) => Math.round(v * to) / to + 0;
-    const deg = (v: number) => round((v * 180) / Math.PI, 1000);
     const p = new THREE.Vector3().setFromMatrixPosition(matrix);
-    return { position: [round(p.x, 10000), round(p.y, 10000), round(p.z, 10000)], yaw: deg(e.y), pitch: deg(e.x), roll: deg(e.z) };
+    return { position: [round(p.x, 10000), round(p.y, 10000), round(p.z, 10000)], yaw: round(angles.yaw, 1000), pitch: round(angles.pitch, 1000), roll: round(angles.roll, 1000) };
   }
 
   /**
@@ -1588,12 +1587,11 @@ export class Editor {
         const forward = tangent.addScaledVector(up, -tangent.dot(up)).normalize().multiplyScalar(gate?.back ? -1 : 1);
         const right = new THREE.Vector3().crossVectors(up, forward);
         const turn = new THREE.Matrix4().makeBasis(right, up, forward);
-        const angles = new THREE.Euler().setFromRotationMatrix(turn, "YXZ");
-        const deg = 180 / Math.PI;
+        const angles = freeAngles(turn);
         // A block with the point `inBlock` of it (metres from its origin corner) at `at`.
         const put = (name: string, at: THREE.Vector3, inBlock: THREE.Vector3) => {
           const origin = at.clone().sub(inBlock.applyMatrix4(turn));
-          blocks.push({ name, x: 0, y: 0, z: 0, dir: 0, free: true, position: [origin.x, origin.y, origin.z], yaw: angles.y * deg, pitch: angles.x * deg, roll: angles.z * deg });
+          blocks.push({ name, x: 0, y: 0, z: 0, dir: 0, free: true, position: [origin.x, origin.y, origin.z], yaw: angles.yaw, pitch: angles.pitch, roll: angles.roll });
         };
         const at = new THREE.Vector3(...p.position);
         if (look === "ring") return put(gate.block, at, new THREE.Vector3(GATE_MIDDLE, clamp(o.height, 0, 32), GATE_MIDDLE));

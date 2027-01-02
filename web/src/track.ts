@@ -427,7 +427,7 @@ export interface VanillaItem {
   yaw: number;
   /**
    * Items placed by hand off the roads (on game blocks), any of the catalogue (placeables.ts): tilt in degrees (the
-   * item is turned Ry(yaw)·Rx(pitch)·Rz(roll), as the game turns its items) and the game's colour for it.
+   * item is turned Ry(yaw)·Rz(roll)·Rx(pitch), as the game turns its items) and the game's colour for it.
    */
   pitch?: number;
   roll?: number;

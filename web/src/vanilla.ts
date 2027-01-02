@@ -495,10 +495,28 @@ export function blockSize(lib: VanillaLibrary | null, b: VanillaBlock): [number,
   return lib?.variant(b.name, isGroundBlock(b))?.size ?? [1, 1, 1];
 }
 
-/** Rotation of a free block: yaw about Y, then pitch about X, then roll about Z (degrees), like items. */
+/**
+ * Rotation of a free block or an item from its yaw, pitch and roll (degrees), as the game turns them:
+ * Ry(yaw)·Rz(roll)·Rx(pitch), the pitch innermost (seen in game; PillarBuilder.UprightAngles in the core).
+ */
 export function freeRotation(yaw: number, pitch = 0, roll = 0): THREE.Matrix4 {
   const r = Math.PI / 180;
-  return new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(pitch * r, yaw * r, roll * r, "YXZ"));
+  return new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(pitch * r, yaw * r, roll * r, "YZX"));
+}
+
+/**
+ * The yaw, pitch and roll (degrees) that turn a free block or an item like `matrix` (the reverse of freeRotation), the
+ * pitch within ±90° and the roll all the way round, as their fields take them.
+ */
+export function freeAngles(matrix: THREE.Matrix4): { yaw: number; pitch: number; roll: number } {
+  // (From three: the roll within ±90°, the pitch all the way round.)
+  const e = new THREE.Euler().setFromRotationMatrix(matrix, "YZX");
+  const deg = 180 / Math.PI;
+  let [yaw, pitch, roll] = [e.y * deg, e.x * deg, e.z * deg];
+  // The same turn with the pitch within ±90°: Ry(yaw + 180°)·Rz(180° - roll)·Rx(pitch + 180°).
+  if (Math.abs(pitch) > 90) [yaw, pitch, roll] = [yaw + 180, pitch - Math.sign(pitch) * 180, 180 - roll];
+  const wrap = (v: number) => v - 360 * Math.ceil((v - 180) / 360);
+  return { yaw: wrap(yaw) + 0, pitch: pitch + 0, roll: wrap(roll) + 0 };
 }
 
 /**

@@ -628,13 +628,13 @@ internal sealed class ConformingTerrain
     private void AddBlocks(TrackMap map)
     {
         const double cell = 32, level = 8;
-        // (Roll about Z, then pitch about X, then yaw about Y: the editor's and the game's order for free blocks.)
         static Vec3d Turn(Vec3d v, double yaw, double pitch, double roll)
         {
-            double c = Math.Cos(roll), s = Math.Sin(roll);
-            v = new Vec3d(c * v.X - s * v.Y, s * v.X + c * v.Y, v.Z);
-            c = Math.Cos(pitch); s = Math.Sin(pitch);
+            // As the game turns its free blocks: Ry(yaw)·Rz(roll)·Rx(pitch) (PillarBuilder.UprightAngles).
+            double c = Math.Cos(pitch), s = Math.Sin(pitch);
             v = new Vec3d(v.X, c * v.Y - s * v.Z, s * v.Y + c * v.Z);
+            c = Math.Cos(roll); s = Math.Sin(roll);
+            v = new Vec3d(c * v.X - s * v.Y, s * v.X + c * v.Y, v.Z);
             c = Math.Cos(yaw); s = Math.Sin(yaw);
             return new Vec3d(Math.Round(c * v.X + s * v.Z, 12), Math.Round(v.Y, 12), Math.Round(-s * v.X + c * v.Z, 12));
         }

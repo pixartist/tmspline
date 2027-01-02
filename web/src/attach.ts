@@ -19,14 +19,14 @@ const ONE = new THREE.Vector3(1, 1, 1);
 
 /**
  * An item's magnets as frames in its own space: at the magnet, +Z the way it faces (out of the item). The game gives
- * them as a position and yaw, pitch, roll in degrees, turned as its items are: Ry(yaw)·Rx(pitch)·Rz(roll).
+ * them as a position and yaw, pitch, roll in degrees, turned as its items are: Ry(yaw)·Rz(roll)·Rx(pitch) (none of the game's has a roll).
  */
 export function magnetFrames(item: CatalogItem): THREE.Matrix4[] {
   const m = item.magnets ?? [];
   const frames: THREE.Matrix4[] = [];
   for (let i = 0; i + 5 < m.length; i += 6)
     frames.push(new THREE.Matrix4().compose(new THREE.Vector3(m[i], m[i + 1], m[i + 2]),
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(m[i + 4] * DEG, m[i + 3] * DEG, m[i + 5] * DEG, "YXZ")), ONE));
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(m[i + 4] * DEG, m[i + 3] * DEG, m[i + 5] * DEG, "YZX")), ONE));
   return frames;
 }
 

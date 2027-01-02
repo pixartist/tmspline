@@ -487,21 +487,38 @@ public static class PillarBuilder
     public static string GameItemName(double size) => $"ObstaclePillar{size:0}m";
 
     /// <summary>
-    /// An item's (yaw, pitch, roll) in degrees for the anchored-object convention, R = Ry(yaw)·Rx(pitch)·Rz(roll), so that
-    /// its local +Z points along `forward` and +Y along `up` (orthogonal unit vectors).
+    /// An item's (yaw, pitch, roll) in degrees as the game turns its anchored objects and free blocks, so that its local
+    /// +Z points along `forward` and +Y along `up` (orthogonal unit vectors). The game turns by
+    /// R = Ry(yaw)·Rz(roll)·Rx(pitch): yaw outermost (checked in game with the calibration map), and the pitch, not the
+    /// roll, innermost (seen in game on a road upside down, 2027-01-02: a gate written as yaw 180°, pitch p, roll 180°
+    /// lay in the road, turned by twice its pitch, as this order gives and Ry·Rx·Rz does not; written without roll it
+    /// stood right). The roll given is within
+    /// ±90° and the pitch goes all the way round, so an item whose side axis is level (any road without bank, also
+    /// upside down) has no roll at all, and its angles mean the same in either order.
     /// </summary>
     public static (double Yaw, double Pitch, double Roll) UprightAngles(Vec3d forward, Vec3d up)
     {
-        // R·Z = forward gives yaw and pitch, then roll from where Y has to go.
-        var yaw = Math.Atan2(forward.X, forward.Z);
-        var pitch = -Math.Asin(Math.Clamp(forward.Y, -1, 1));
-        // w = Rx(-pitch)·Ry(-yaw)·up = Rz(roll)·Y = (-sin roll, cos roll, 0)
-        double cy = Math.Cos(yaw), sy = Math.Sin(yaw), cp = Math.Cos(pitch), sp = Math.Sin(pitch);
-        var t = new Vec3d(cy * up.X - sy * up.Z, up.Y, sy * up.X + cy * up.Z);
-        var w = new Vec3d(t.X, cp * t.Y + sp * t.Z, -sp * t.Y + cp * t.Z);
-        var roll = Math.Atan2(-w.X, w.Y);
+        // The item's +X: R·X = Ry(yaw)·(cos roll, sin roll, 0) = (cos roll cos yaw, sin roll, -cos roll sin yaw).
+        var side = Vec3d.Cross(up, forward).Normalized();
+        var sin = Math.Clamp(side.Y, -1, 1);
+        var roll = Math.Asin(sin);
+        double yaw, pitch;
+        if (Math.Abs(sin) < 0.9999999)
+        {
+            yaw = Math.Atan2(-side.Z, side.X);
+            // R·Y has the height cos roll cos pitch, R·Z the height -cos roll sin pitch.
+            pitch = Math.Atan2(-forward.Y, up.Y);
+        }
+        else
+        {
+            // The item's side straight up or down: yaw and pitch turn about the same axis, so all of it is pitch.
+            // Rz(90°)·Rx(pitch)·Y = (-cos pitch, 0, sin pitch), Rz(-90°)·Rx(pitch)·Y = (cos pitch, 0, sin pitch)
+            yaw = 0;
+            pitch = Math.Atan2(up.Z, -Math.Sign(sin) * up.X);
+        }
         const double deg = 180 / Math.PI;
-        return (yaw * deg, pitch * deg, roll * deg);
+        // (+ 0: no negative zero in the map.)
+        return (yaw * deg + 0, pitch * deg + 0, roll * deg + 0);
     }
 
     /// <summary>Where a pillar stands: its center across the surface (kept inside the road) and whether it can be built.</summary>
